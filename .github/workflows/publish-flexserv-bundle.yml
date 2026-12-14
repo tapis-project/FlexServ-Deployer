@@ -1,17 +1,17 @@
 name: Assemble Tapis FlexServ from Component Releases
 on:
   push:
-    branches: [feature/1.5.0-alpha]
+    branches: [feature/vscode_ui]
   workflow_dispatch:
     inputs:
       gateway_tag:
-        description: Gateway release tag (empty selects latest on feature/1.5.0)
+        description: Gateway release tag (empty selects latest on feature/vscode_ui)
         type: string
       fcs_tag:
-        description: FCS release tag (empty selects latest on feature/new_fcs)
+        description: FCS release tag (empty selects latest on feature/vscode_ui)
         type: string
       pack_tag:
-        description: Required public FCS Pack release tag
+        description: Required FCS Pack release tag on feature/vscode_ui (v2 packs)
         type: string
         required: true
       publish_release:
@@ -65,16 +65,18 @@ jobs:
           python3 scripts/prepare_release_inputs.py --downloads downloaded --output dist
       - name: Validate standalone and combined Packs using the released FCS
         run: |
-          chmod u+x dist/binaries/flexserv-capability-server-amd64.bin
-          for name in tapis-workflow-pack vllm-pack; do
-            dist/binaries/flexserv-capability-server-amd64.bin --pack "downloaded/pack/$name.zip" --check-pack --allow-unsigned-demo > "dist/$name-check.json"
+          fcs=dist/binaries/fcs-amd64.bin
+          chmod u+x "$fcs"
+          mapfile -t packs < <(jq -r '.pack.packs|keys[]' dist/revisions.json)
+          for name in "${packs[@]}"; do
+            "$fcs" pack lint --allow-unsigned "downloaded/pack/$name" > "dist/$name-check.json"
           done
-          dist/binaries/flexserv-capability-server-amd64.bin --pack downloaded/pack/tapis-workflow-pack.zip --pack downloaded/pack/vllm-pack.zip --check-pack --allow-unsigned-demo > dist/combined-pack-check.json
+          "$fcs" pack lint --allow-unsigned "${packs[@]/#/downloaded/pack/}" > dist/combined-pack-check.json
       - name: Assemble complete Tapis ZIP without compiling components
         env:
           PACK_TAG: ${{ inputs.pack_tag }}
         run: |
-          python3 scripts/assemble_bundle.py --source hpc_archive --binaries dist/binaries --pack-tag "$PACK_TAG" --revisions dist/revisions.json --output dist/Tapis-FlexServ.zip
+          python3 scripts/assemble_bundle.py --source hpc_archive --binaries dist/binaries --workbench dist/workbench/flexserv-workbench.tar.gz --pack-tag "$PACK_TAG" --revisions dist/revisions.json --output dist/Tapis-FlexServ.zip
           unzip -t dist/Tapis-FlexServ.zip
       - uses: actions/upload-artifact@v4
         with:

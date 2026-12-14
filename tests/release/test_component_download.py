@@ -21,8 +21,10 @@ class ComponentDownload(unittest.TestCase):
         self.assertNotIn('source-ref', workflow)
         self.assertIn('download_component_releases.py', workflow)
         self.assertIn('prepare_release_inputs.py', workflow)
-        self.assertEqual(download.COMPONENTS['gateway'], ('tapis-project/FlexServ', 'feature/1.5.0'))
-        self.assertEqual(download.COMPONENTS['pack'][1], 'feature/new_fcs')
+        self.assertEqual(download.COMPONENTS, {
+            'gateway': ('tapis-project/FlexServ', 'feature/vscode_ui'),
+            'fcs': ('tapis-project/FlexServ-FCS', 'feature/vscode_ui'),
+            'pack': ('tapis-project/FlexServ-FCS-Pack', 'feature/vscode_ui')})
 
     def test_latest_published_on_approved_branch_and_explicit_pin(self):
         def request(path, paginate=False):

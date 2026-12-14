@@ -19,25 +19,32 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 class Bundle(unittest.TestCase):
+    def fixture(self,root,tag='pack-v1.5.0-alpha-2'):
+        """Controlled stand-ins for every input; none is a release binary or workbench."""
+        binaries=root/'bin';binaries.mkdir()
+        for name in module.BINARIES:(binaries/name).write_bytes(b'controlled-fixture-not-a-release-binary')
+        workbench=root/'flexserv-workbench.tar.gz';workbench.write_bytes(b'workbench-fixture')
+        revisions={'gateway':{'commit':'a'*40,'workbench_sha256':hashlib.sha256(b'workbench-fixture').hexdigest()},'pack':{'tag':tag}}
+        return binaries,workbench,revisions
+
     def test_complete_reproducible_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary); binaries=root/'bin';binaries.mkdir()
-            for component in ('flexserv-gateway','flexserv-capability-server'):
-                for arch in ('amd64','arm64'):
-                    (binaries/f'{component}-{arch}.bin').write_bytes(b'controlled-fixture-not-a-release-binary')
-            tag='pack-v1.5.0-alpha-2'
-            revisions={'gateway':{'commit':'a'*40},'pack':{'tag':tag}}
+            root=Path(temporary);tag='pack-v1.5.0-alpha-2';binaries,workbench,revisions=self.fixture(root,tag)
             a,b=root/'a.zip',root/'b.zip'
-            for output in [a,b]:module.assemble(ROOT/'hpc_archive',binaries,tag,output,revisions)
+            for output in [a,b]:module.assemble(ROOT/'hpc_archive',binaries,workbench,tag,output,revisions)
             self.assertEqual(a.read_bytes(),b.read_bytes())
             with zipfile.ZipFile(a) as archive:
                 names=archive.namelist()
                 self.assertIn('app/run_flexserv.sh',names)
                 self.assertIn('scripts/site/osc.sh',names)
-                self.assertIn('bin/flexserv-capability-server-arm64.bin',names)
+                for name in ['bin/flexserv-gateway-arm64.bin','bin/fcs-amd64.bin','bin/fcs-arm64.bin',
+                             'bin/liball_smi_amd-amd64.so','bin/liball_smi_amd-arm64.so','workbench/flexserv-workbench.tar.gz']:
+                    self.assertIn(name,names)
+                self.assertNotIn('bin/flexserv-capability-server-arm64.bin',names)
                 self.assertNotIn('bin/flexserv-bootstrap',names)
+                self.assertEqual(archive.getinfo('bin/fcs-amd64.bin').external_attr>>16&0o777,0o755)
                 self.assertEqual(archive.read('pack-tag.txt').decode(),tag+'\n')
-                self.assertFalse(any(name.startswith('pack/') for name in names))
+                self.assertFalse(any(name.startswith(('pack/','packs/')) for name in names))
                 self.assertEqual(archive.read('tapisjob.manifest').decode().strip(),'tapisjob_executable=app/run_flexserv.sh\nmy_project=FlexServ')
                 for line in archive.read('checksums.sha256').decode().splitlines():
                     digest,name=line.split('  ',1)
@@ -45,19 +52,24 @@ class Bundle(unittest.TestCase):
 
     def test_missing_architecture_fails_before_publish(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary)
+            root=Path(temporary);binaries,workbench,revisions=self.fixture(root)
+            (binaries/'liball_smi_amd-arm64.so').unlink()
             with self.assertRaisesRegex(ValueError,'Missing architecture'):
-                module.assemble(ROOT/'hpc_archive',root,'pack-v1.5.0-alpha-2',root/'out.zip',{})
+                module.assemble(ROOT/'hpc_archive',binaries,workbench,'pack-v1.5.0-alpha-2',root/'out.zip',revisions)
+
+    def test_workbench_must_match_the_resolved_gateway_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);binaries,workbench,revisions=self.fixture(root)
+            workbench.write_bytes(b'other-workbench')
+            with self.assertRaisesRegex(ValueError,'Workbench'):
+                module.assemble(ROOT/'hpc_archive',binaries,workbench,'pack-v1.5.0-alpha-2',root/'out.zip',revisions)
 
     def test_pack_tag_must_match_valid_resolved_release(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary); binaries=root/'bin'; binaries.mkdir()
-            for component in ('flexserv-gateway','flexserv-capability-server'):
-                for arch in ('amd64','arm64'):
-                    (binaries/f'{component}-{arch}.bin').write_bytes(b'fixture')
+            root=Path(temporary);binaries,workbench,revisions=self.fixture(root)
             for tag,selected in [('../bad','../bad'),('pack-good','pack-other'),('','')]:
                 with self.subTest(tag=tag),self.assertRaises(ValueError):
-                    module.assemble(ROOT/'hpc_archive',binaries,tag,root/'out.zip',{'pack':{'tag':selected}})
+                    module.assemble(ROOT/'hpc_archive',binaries,workbench,tag,root/'out.zip',dict(revisions,pack={'tag':selected}))
 
     def test_deployer_keeps_the_existing_alpha_tag(self):
         workflow=(ROOT/'.github/workflows/publish-flexserv-bundle.yml').read_text()
