@@ -40,6 +40,12 @@ TUNNEL_PIDS=()
 trap cleanup_flexserv EXIT
 install_flexserv
 [[ "$FLEXSERV_USER_ROOT" == "$scratch/user" && "$PUB_MODEL_REPO" == "$scratch/shared/models" ]]
+# Exercise the released host policy generator separately, without installing GPU software.
+mkdir -p "$FLEXSERV_VLLM_VENV_PATH"
+FLEXSERV_ACCELERATOR_BACKEND=cuda FLEXSERV_GPU_DEVICES=0 prepare_rank_site \
+    "$FLEXSERV_USER_ROOT/config-check" "$FLEXSERV_JOB_SITE" "$(jq -c .packs runtime/packs.json)"
+jq -e '.deployment.deployment_profiles.local_vllm |
+       .existing_venv_read_only and .bind=="127.0.0.1"' "$FLEXSERV_USER_ROOT/config-check/resources.yaml"
 concrete_setup_random_token
 echo "::add-mask::$RAND_TOKEN"
 trap 'tail -n 20 logs/gateway-startup.log logs/fcs.log 2>/dev/null || true' ERR

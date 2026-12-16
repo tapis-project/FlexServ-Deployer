@@ -2,6 +2,30 @@
 # Bash owns Slurm orchestration; Gateway/FCS own identities, policies and processes.
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/common.sh"
 
+prepare_rank_site() {
+    local policy=$1 site=$2 packs=$3 bind raw
+    mkdir -p "$policy/work" "$policy/runtimes"; chmod 700 "$policy"
+    # Alpha1 only accepts a local health endpoint in generated host policy.
+    bind=${FLEXSERV_SERVICE_BIND:-127.0.0.1}
+    raw=${FLEXSERV_GPU_DEVICES:-${CUDA_VISIBLE_DEVICES:-${ROCR_VISIBLE_DEVICES:-${ZE_AFFINITY_MASK:-}}}}
+    [[ -n "$raw" ]] || { echo 'Set FLEXSERV_GPU_DEVICES to the Slurm-approved device IDs.' >&2; return 1; }
+    valid_port "$FLEXSERV_SERVICE_PORT_START" && valid_port "$FLEXSERV_SERVICE_PORT_END" || return 1
+    jq -n --arg output "$policy" \
+        --arg principal workflow --arg root "$policy/runtimes" \
+        --arg venv "$FLEXSERV_VLLM_VENV_PATH" --arg private "$PRI_MODEL_REPO" --arg public "$PUB_MODEL_REPO" \
+        --arg uv "$HOME/.local/bin/uv" --arg hardware "$HARDWARE_ENV" --arg backend "$FLEXSERV_ACCELERATOR_BACKEND" \
+        --arg devices "$raw" --arg bind "$bind" --arg host "$bind" \
+        --argjson packs "$packs" \
+        --argjson start "$FLEXSERV_SERVICE_PORT_START" --argjson end "$FLEXSERV_SERVICE_PORT_END" \
+        --argjson credential "$([[ -n ${FCS_VLLM_API_KEY:-} ]] && echo true || echo false)" \
+        -f "$FLEXSERV_JOB_DIR/scripts/host-request.jq" > "$policy/request.json"
+    chmod 600 "$policy/request.json"
+    "$FCS_BIN" host prepare "$policy/request.json" > "$policy/generated.json"
+    # Keep cluster declarations and restrictions. Use rank-local deployment resources.
+    cp "$site"/{packs,connections,site_config}.yaml "$policy/"
+    if [[ -f "$site/policy.yaml" ]]; then cp "$site/policy.yaml" "$policy/"; fi
+}
+
 fcs_worker() {
     export FLEXSERV_JOB_DIR=$1
     select_arch
@@ -16,32 +40,9 @@ fcs_worker() {
     valid_port "$port" || return 1
     packs=$(jq -ce '.packs | select(length>0)' "$FLEXSERV_JOB_DIR/runtime/packs.json") || return
     while IFS= read -r path; do args+=(--pack "$path"); done < <(jq -r '.[].path' <<< "$packs")
-    if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 ]]; then
-        local policy="$runtime/config/host-$rank" node=${SLURMD_NODENAME:-$(hostname -f)} bind raw
-        mkdir -p "$policy/work" "$policy/runtimes"; chmod 700 "$policy"
-        bind=${FLEXSERV_SERVICE_BIND:-}
-        if [[ -z "$bind" ]]; then
-            bind=$(node_ipv4_addresses "$node" | awk '$0 !~ /^127\./ && $0 !~ /^0\./ && $0 !~ /^(22[4-9]|23[0-9])\./ {print; exit}')
-        fi
-        [[ -n "$bind" ]] || { echo 'No service address; set FLEXSERV_SERVICE_BIND.' >&2; return 1; }
-        raw=${FLEXSERV_GPU_DEVICES:-${CUDA_VISIBLE_DEVICES:-${ROCR_VISIBLE_DEVICES:-${ZE_AFFINITY_MASK:-}}}}
-        [[ -n "$raw" ]] || { echo 'Set FLEXSERV_GPU_DEVICES to the Slurm-approved device IDs.' >&2; return 1; }
-        valid_port "$FLEXSERV_SERVICE_PORT_START" && valid_port "$FLEXSERV_SERVICE_PORT_END" || return 1
-        jq -n --arg output "$policy" \
-            --arg principal workflow --arg root "$policy/runtimes" \
-            --arg venv "$FLEXSERV_VLLM_VENV_PATH" --arg private "$PRI_MODEL_REPO" --arg public "$PUB_MODEL_REPO" \
-            --arg uv "$HOME/.local/bin/uv" --arg hardware "$HARDWARE_ENV" --arg backend "$FLEXSERV_ACCELERATOR_BACKEND" \
-            --arg devices "$raw" --arg bind "$bind" --arg host "$node" \
-            --argjson packs "$packs" \
-            --argjson start "$FLEXSERV_SERVICE_PORT_START" --argjson end "$FLEXSERV_SERVICE_PORT_END" \
-            --argjson credential "$([[ -n ${FCS_VLLM_API_KEY:-} ]] && echo true || echo false)" \
-            -f "$FLEXSERV_JOB_DIR/scripts/host-request.jq" > "$policy/request.json"
-        chmod 600 "$policy/request.json"
-        "$FCS_BIN" host prepare "$policy/request.json" > "$policy/generated.json"
-        # Keep cluster declarations and restrictions. Use rank-local deployment resources.
-        cp "$site"/{packs,connections,site_config}.yaml "$policy/"
-        if [[ -f "$site/policy.yaml" ]]; then cp "$site/policy.yaml" "$policy/"; fi
-        site=$policy
+    if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 && ! -f "$site/resources.yaml" ]]; then
+        prepare_rank_site "$runtime/config/host-$rank" "$site" "$packs"
+        site="$runtime/config/host-$rank"
     fi
     args+=(--site "$site" --bootstrap "$runtime/job/bootstrap.json"
            --cert "$tls/certs/rank$rank.pem" --key "$tls/certs/rank$rank.key"

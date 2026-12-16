@@ -125,6 +125,8 @@ else printf '%s' "${PACK_TO_LOAD-unset}" > "$TRACE_ENV"; fi
             self.assertEqual(result.returncode,0,result.stderr)
             request = json.loads((root/'host.json').read_text())
             self.assertEqual(len(request['packs']), 2)
+            self.assertEqual(request['bind'], '127.0.0.1')
+            self.assertEqual(request['principal'], 'workflow')
             self.assertNotIn('pack', request)
             self.assertEqual((root/'environment').read_text(), 'unset')
 

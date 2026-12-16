@@ -127,38 +127,23 @@ inspect_accelerator_backend() {
     else echo 'Set FLEXSERV_ACCELERATOR_BACKEND to cuda, rocm or xpu.' >&2; return 1; fi
 }
 ensure_backend_environments() {
-    require_commands flock timeout stat
-    mkdir -p "$FLEXSERV_VENV_ROOT" || { echo 'Set a writable FLEXSERV_VENV_ROOT.' >&2; return 1; }
-    local identity owner mode canonical
-    identity=$(stat -c '%u %a' "$FLEXSERV_VENV_ROOT" 2>/dev/null || stat -f '%u %Lp' "$FLEXSERV_VENV_ROOT")
-    read -r owner mode <<< "$identity"
-    canonical=$(cd -- "$FLEXSERV_VENV_ROOT" && pwd -P)
-    [[ "$canonical" == "$FLEXSERV_VENV_ROOT" && "$owner" == "$(id -u)" ]] && (( (8#$mode & 8#022)==0 )) || {
-        echo 'Use a canonical VENV root owned by this account and not writable by other accounts.' >&2; return 1;
-    }
-    exec 9>"$FLEXSERV_VENV_ROOT/.install-$HARDWARE_ENV.lock"; flock 9
+    # Site administrators provision the shared venv. Jobs never install into it.
+    require_commands timeout
+    export PYTHONDONTWRITEBYTECODE=1
+    if [[ ! -x "$FLEXSERV_VLLM_VENV_PATH/bin/python" || ! -x "$FLEXSERV_VLLM_VENV_PATH/bin/vllm" ]]; then
+        echo "Missing site vLLM environment at $FLEXSERV_VLLM_VENV_PATH. Use --control-plane-only to skip backend preparation." >&2
+        return 1
+    fi
     export FLEXSERV_ACCELERATOR_BACKEND=${FLEXSERV_ACCELERATOR_BACKEND:-$(inspect_accelerator_backend)}
     case "$FLEXSERV_ACCELERATOR_BACKEND" in cuda|xpu|rocm) ;; *) echo 'No supported accelerator backend.' >&2; return 1 ;; esac
     ensure_uv
-    export UV_PYTHON_INSTALL_DIR="$FLEXSERV_VENV_PYTHON_INSTALL_DIR"
-    "$UV_BIN" python install 3.13
-    local vllm="vllm${VLLM_VERSION:+==$VLLM_VERSION}" aiperf="aiperf${AIPERF_VERSION:+==$AIPERF_VERSION}"
-    if ! venv_ready "$FLEXSERV_VLLM_VENV_PATH/bin/python" "$vllm" "$aiperf" ||
-       ! "$UV_BIN" pip check --python "$FLEXSERV_VLLM_VENV_PATH/bin/python"; then
-        if [[ ! -x "$FLEXSERV_VLLM_VENV_PATH/bin/python" ]]; then "$UV_BIN" venv --python 3.13 "$FLEXSERV_VLLM_VENV_PATH"; fi
-        local index_args=()
-        if [[ -n ${FLEXSERV_VLLM_INDEX:-} ]]; then index_args=(--index "$FLEXSERV_VLLM_INDEX"); fi
-        case "$FLEXSERV_ACCELERATOR_BACKEND" in
-            xpu|rocm) [[ ${#index_args[@]} != 0 ]] || { echo 'Set FLEXSERV_VLLM_INDEX for XPU/ROCm.' >&2; return 1; } ;;
-        esac
-        "$UV_BIN" pip install --only-binary=:all: --python "$FLEXSERV_VLLM_VENV_PATH/bin/python" \
-            ${index_args[@]+"${index_args[@]}"} "$vllm" "$aiperf"
-        venv_ready "$FLEXSERV_VLLM_VENV_PATH/bin/python" "$vllm" "$aiperf"
-        "$UV_BIN" pip check --python "$FLEXSERV_VLLM_VENV_PATH/bin/python"
-    fi
-    # Package CLIs perform their normal imports; detailed runtime checks stay in FCS.
+    export UV_PYTHON_INSTALL_DIR="$FLEXSERV_USER_ROOT/python"
     timeout 60 "$FLEXSERV_VLLM_VENV_PATH/bin/vllm" --version
-    timeout 60 "$FLEXSERV_VLLM_VENV_PATH/bin/aiperf" --version
+    if [[ -x "$FLEXSERV_VLLM_VENV_PATH/bin/aiperf" ]]; then
+        timeout 60 "$FLEXSERV_VLLM_VENV_PATH/bin/aiperf" --version
+    fi
+    mkdir -p "$FLEXSERV_USER_ROOT/virt_envs"
+    exec 9>"$FLEXSERV_USER_ROOT/virt_envs/.install-$HARDWARE_ENV.lock"; flock 9
     ensure_max
     local packages python_version max_version=
     packages=$("$UV_BIN" pip list --python "$FLEXSERV_VLLM_VENV_PATH/bin/python" --format json)

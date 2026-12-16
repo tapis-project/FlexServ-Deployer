@@ -32,8 +32,12 @@ Set `FLEXSERV_FCS_SITE_DIR` to the host policy directory, defaulting to the
 extracted `site/`. Supply FCS resource sets in `site_config.yaml` and
 connections in `connections.yaml`. These are separate from the cluster
 catalog. Provide `policy.yaml` for the permitted agent roles and
-`resources.yaml` for site resources as needed. Backend preparation generates
-rank-specific deployment resources. The verified bundle supplies `packs.yaml`.
+`resources.yaml` for site resources as needed. If the site supplies resources.yaml, its resources take precedence.
+Otherwise backend preparation generates rank-specific deployment resources
+using a loopback health endpoint and the preinstalled, read-only site vLLM
+environment. The site's programs must include python and uv mapped to the
+catalog venv interpreter and the user's uv executable. Supply matching
+deployment_health connection rules and workflow policy for deployment calls. The verified bundle supplies `packs.yaml`.
 The default PACK_TO_LOAD is `tapis-pack.zip;vllm-pack.zip`.
 
 Ranks listen on `FLEXSERV_FCS_PORT` (default 18200). Gateway registration
