@@ -90,6 +90,9 @@ jobs:
         run: |
           python3 scripts/assemble_bundle.py --source hpc_archive --binaries dist/binaries --workbench dist/workbench/flexserv-workbench.tar.gz --pack-tag "$PACK_TAG" --revisions dist/revisions.json --output dist/Tapis-FlexServ.zip
           unzip -t dist/Tapis-FlexServ.zip
+      - name: Smoke test signed Slurm registration from the ZIP
+        timeout-minutes: 3
+        run: bash tests/release/slurm-smoke.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Tapis-FlexServ-${{ github.run_id }}-${{ github.run_attempt }}

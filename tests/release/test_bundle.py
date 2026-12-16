@@ -142,11 +142,11 @@ class Bundle(unittest.TestCase):
     def test_owned_tls_cleanup_preserves_runtime(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary); run='run-'+'a'*32
-            (root/'tmp/tls'/run).mkdir(parents=True); (root/'tmp/tls'/run/'key').write_text('fixture')
+            (root/'config/tls'/run).mkdir(parents=True); (root/'config/tls'/run/'key').write_text('fixture')
             (root/'runtime').mkdir(); (root/'runtime/status').write_text('retained')
-            command='source "$1"; FLEXSERV_JOB_DIR="$2"; FLEXSERV_RUN_ID="$3"; TUNNEL_PIDS=(); concrete_cleanup_site_resources(){ :; }; cleanup_flexserv'
+            command='source "$1"; FLEXSERV_JOB_DIR="$2"; FLEXSERV_USER_ROOT="$2"; FLEXSERV_RUN_ID="$3"; TUNNEL_PIDS=(); concrete_cleanup_site_resources(){ :; }; cleanup_flexserv'
             subprocess.run(['/bin/bash','-euc',command,'test',str(ROOT/'hpc_archive/scripts/launch-flexserv.sh'),str(root),run],check=True)
-            self.assertFalse((root/'tmp/tls').exists());self.assertEqual((root/'runtime/status').read_text(),'retained')
+            self.assertFalse((root/'config/tls'/run).exists());self.assertEqual((root/'runtime/status').read_text(),'retained')
 
     def test_plaintext_tunnel_can_bind_publicly_when_http_selected(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -209,13 +209,19 @@ class Bundle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);(root/'bin').mkdir();(root/'runtime/pack').mkdir(parents=True)
             (root/'scripts').mkdir();shutil.copyfile(ROOT/'hpc_archive/scripts/host-request.jq',root/'scripts/host-request.jq')
+            (root/'site').mkdir()
+            for file in ['site_config.yaml','connections.yaml','packs.yaml']:
+                (root/'site'/file).write_text('{}')
+            (root/'runtime/run-fixture').mkdir()
+            (root/'runtime/run-fixture/job-launch.json').write_text('{"tls_dir":"/tls","fcs_port":18200}')
+            (root/'runtime/packs.json').write_text('{"packs":[{"path":"/test.zip","checksums_sha256":"abc"}]}')
             (root/'runtime/pack/checksums.sha256').write_text('fixture')
             server=root/'bin/fcs-amd64.bin'
-            server.write_text('#!/usr/bin/env bash\nif [[ "$1" == --prepare-host-config ]]; then cp -- "$2" "$TRACE"; echo "{}"; else printf "%s" "$FLEXSERV_TRUST_REMOTE_CODE" > "$TRACE.env"; fi\n');server.chmod(0o700)
+            server.write_text('#!/usr/bin/env bash\nif [[ "$1 $2" == "host prepare" ]]; then cp -- "$3" "$TRACE"; echo "{}"; else printf "%s" "$FLEXSERV_TRUST_REMOTE_CODE" > "$TRACE.env"; fi\n');server.chmod(0o700)
             private=str(root/'private space "quoted"')
             command='source "$1"; source "$2"; select_arch(){ ARCH=amd64; }; node_ipv4_addresses(){ echo 192.0.2.1; }; fcs_worker "$3" "$3/runtime/run-fixture"'
             result=subprocess.run(['bash','-euc',command,'test',str(ROOT/'hpc_archive/scripts/install.sh'),str(ROOT/'hpc_archive/scripts/launch-flexserv.sh'),str(root)],
-                env=dict(os.environ,SLURM_PROCID='0',SLURMD_NODENAME='fixture',FLEXSERV_PREPARE_BACKENDS='1',
+                env=dict(os.environ,FLEXSERV_JOB_SITE=str(root/'site'),SLURM_PROCID='0',SLURMD_NODENAME='fixture',FLEXSERV_PREPARE_BACKENDS='1',
                     FLEXSERV_VENV_ROOT=str(root/'venvs'),FLEXSERV_VLLM_VENV_PATH=str(root/'venvs/vllm'),
                     PRI_MODEL_REPO=private,PUB_MODEL_REPO=str(root/'public'),MCP_PRINCIPAL='fixture',HARDWARE_ENV='fixture',
                     FLEXSERV_ACCELERATOR_BACKEND='cuda',FLEXSERV_GPU_DEVICES='0,1',FLEXSERV_SERVICE_PORT_START='18000',FLEXSERV_SERVICE_PORT_END='18100',

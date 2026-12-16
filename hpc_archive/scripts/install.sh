@@ -2,6 +2,8 @@
 # Verify release bytes and prepare userspace runtimes without interpreter glue.
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/common.sh"
 
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/site-config.sh"
+
 select_arch() {
     case "$(uname -m)" in
         x86_64|amd64|x64) ARCH=amd64 ;;
@@ -41,11 +43,13 @@ prepare_selected_packs() (
         then error("Invalid PACK_TO_LOAD selection")
         else {release_tag:$tag,selections:$items,output_dir:$cache} end' > "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json"
     chmod 600 "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json"
-    "$FCS_BIN" pack prepare "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json" --site "$root/site" > "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json"
+    "$FCS_BIN" pack prepare "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json" --site "${FLEXSERV_JOB_SITE:-$root/site}" > "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json"
     jq -e --arg prefix "$cache/" --arg tag "$tag" '
         .release_tag==$tag and (.packs|type)=="array" and (.packs|length)>0 and (.packs|length)<=16 and
         all(.packs[]; (.name|type)=="string" and (.name|length)>0 and
             (.source=="github" or .source=="local") and (.path|type)=="string" and (.path|startswith($prefix)) and
+            (.pin.id|type)=="string" and (.pin.version|type)=="string" and
+            .pin.sha256==.checksums_sha256 and (.pin.publisher_pub|test("^[A-Za-z0-9_-]{43}$")) and
             (.checksums_sha256|type)=="string" and (.checksums_sha256|test("^[a-f0-9]{64}$")) and
             (.zip_sha256|type)=="string" and (.zip_sha256|test("^[a-f0-9]{64}$"))) and
         (.visible_tools|type)=="array" and all(.visible_tools[]; type=="string")' "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json" >/dev/null || {
@@ -117,11 +121,10 @@ venv_ready() {
     done
 }
 inspect_accelerator_backend() {
-    "$FCS_BIN" --internal-host-probe | jq -er '
-        [.gpus[]? | ((.device_type//"")+" "+(.name//"")|ascii_downcase) |
-          if test("nvidia|cuda") then "cuda" elif test("amd|radeon|rocm") then "rocm"
-          elif test("intel|xpu") then "xpu" else empty end] | unique |
-        if length==1 then .[0] else error("Set FLEXSERV_ACCELERATOR_BACKEND explicitly") end'
+    if [[ -n ${ROCR_VISIBLE_DEVICES:-} ]] || command -v rocm-smi >/dev/null; then echo rocm
+    elif [[ -n ${ZE_AFFINITY_MASK:-} ]] || command -v xpu-smi >/dev/null; then echo xpu
+    elif [[ -n ${CUDA_VISIBLE_DEVICES:-} ]] || command -v nvidia-smi >/dev/null; then echo cuda
+    else echo 'Set FLEXSERV_ACCELERATOR_BACKEND to cuda, rocm or xpu.' >&2; return 1; fi
 }
 ensure_backend_environments() {
     require_commands flock timeout stat
@@ -213,8 +216,6 @@ install_flexserv() {
     valid_port "$LOCAL_PORT" || { echo 'Invalid LOCAL_PORT.' >&2; return 1; }
     [[ "$STARTUP_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,4}$ ]] || { echo 'Invalid startup timeout.' >&2; return 1; }
     mkdir -p "$FLEXSERV_JOB_DIR/tmp" "$FLEXSERV_JOB_DIR/runtime" "$FLEXSERV_JOB_DIR/logs" "$FLEXSERV_JOB_DIR/reports"
-    mkdir -p "$PRI_MODEL_REPO"
-    [[ -d "$PUB_MODEL_REPO" ]] || mkdir -p "$PUB_MODEL_REPO"
     select_arch
     # Verify the FCS executable before using it to validate external Pack ZIPs.
     verify_inventory "$FLEXSERV_JOB_DIR" "$FLEXSERV_JOB_DIR/checksums.sha256"
@@ -225,7 +226,12 @@ install_flexserv() {
         echo 'Bundle inventory must cover both selected executables.' >&2; return 1;
     }
     chmod u+x "$GATEWAY_BIN" "$FCS_BIN"
+    export ALL_SMI_AMD_PLUGIN="$FLEXSERV_JOB_DIR/bin/liball_smi_amd-$ARCH.so"
+    load_runtime_site
     verify_bundle
+    GATEWAY_WORKBENCH_DIR=$(mktemp -d "$FLEXSERV_JOB_DIR/runtime/workbench.XXXXXXXX")
+    export GATEWAY_WORKBENCH_DIR
+    tar -xzf "$FLEXSERV_JOB_DIR/workbench/flexserv-workbench.tar.gz" -C "$GATEWAY_WORKBENCH_DIR"
     if awk 'substr($0,67)=="pack-tag.txt" {found=1} END {exit !found}' "$FLEXSERV_JOB_DIR/checksums.sha256"; then
         export FLEXSERV_PACK_MODE=multi
     else

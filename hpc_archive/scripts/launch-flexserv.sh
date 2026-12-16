@@ -7,15 +7,18 @@ fcs_worker() {
     select_arch
     local runtime=$2 rank=${SLURM_PROCID:?Missing Slurm rank}
     FCS_BIN="$FLEXSERV_JOB_DIR/bin/fcs-$ARCH.bin"
-    local args=(--slurm-rank-config "$runtime/rank-launch.json")
+    [[ "$rank" =~ ^[0-9]+$ ]] || return 1
+    export ALL_SMI_AMD_PLUGIN="$FLEXSERV_JOB_DIR/bin/liball_smi_amd-$ARCH.so"
+    local site=${FLEXSERV_JOB_SITE:?Missing runtime site} tls port path packs
+    local args=(serve)
+    tls=$(jq -er .tls_dir "$runtime/job-launch.json") || return
+    port=$(jq -er .fcs_port "$runtime/job-launch.json") || return
+    valid_port "$port" || return 1
+    packs=$(jq -ce '.packs | select(length>0)' "$FLEXSERV_JOB_DIR/runtime/packs.json") || return
+    while IFS= read -r path; do args+=(--pack "$path"); done < <(jq -r '.[].path' <<< "$packs")
     if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 ]]; then
-        local policy="$runtime/config/host-$rank" node=${SLURMD_NODENAME:-$(hostname -f)} bind raw packs=null digest=
-        if [[ ${FLEXSERV_PACK_MODE:-legacy} == multi ]]; then
-            packs=$(jq -c '.packs' "$FLEXSERV_JOB_DIR/runtime/packs.json")
-        else
-            digest=$(file_sha256 "$FLEXSERV_JOB_DIR/runtime/pack/checksums.sha256")
-        fi
-        mkdir -p "$policy/work" "$PRI_MODEL_REPO"; chmod 700 "$policy"
+        local policy="$runtime/config/host-$rank" node=${SLURMD_NODENAME:-$(hostname -f)} bind raw
+        mkdir -p "$policy/work" "$policy/runtimes"; chmod 700 "$policy"
         bind=${FLEXSERV_SERVICE_BIND:-}
         if [[ -z "$bind" ]]; then
             bind=$(node_ipv4_addresses "$node" | awk '$0 !~ /^127\./ && $0 !~ /^0\./ && $0 !~ /^(22[4-9]|23[0-9])\./ {print; exit}')
@@ -24,34 +27,45 @@ fcs_worker() {
         raw=${FLEXSERV_GPU_DEVICES:-${CUDA_VISIBLE_DEVICES:-${ROCR_VISIBLE_DEVICES:-${ZE_AFFINITY_MASK:-}}}}
         [[ -n "$raw" ]] || { echo 'Set FLEXSERV_GPU_DEVICES to the Slurm-approved device IDs.' >&2; return 1; }
         valid_port "$FLEXSERV_SERVICE_PORT_START" && valid_port "$FLEXSERV_SERVICE_PORT_END" || return 1
-        jq -n --arg pack "$FLEXSERV_JOB_DIR/runtime/pack" --arg output "$policy" \
-            --arg principal "$MCP_PRINCIPAL" --arg root "$FLEXSERV_VENV_ROOT" \
+        jq -n --arg output "$policy" \
+            --arg principal workflow --arg root "$policy/runtimes" \
             --arg venv "$FLEXSERV_VLLM_VENV_PATH" --arg private "$PRI_MODEL_REPO" --arg public "$PUB_MODEL_REPO" \
             --arg uv "$HOME/.local/bin/uv" --arg hardware "$HARDWARE_ENV" --arg backend "$FLEXSERV_ACCELERATOR_BACKEND" \
             --arg devices "$raw" --arg bind "$bind" --arg host "$node" \
-            --arg digest "$digest" --argjson packs "$packs" \
+            --argjson packs "$packs" \
             --argjson start "$FLEXSERV_SERVICE_PORT_START" --argjson end "$FLEXSERV_SERVICE_PORT_END" \
             --argjson credential "$([[ -n ${FCS_VLLM_API_KEY:-} ]] && echo true || echo false)" \
             -f "$FLEXSERV_JOB_DIR/scripts/host-request.jq" > "$policy/request.json"
         chmod 600 "$policy/request.json"
-        "$FCS_BIN" --prepare-host-config "$policy/request.json" > "$policy/generated.json"
-        args+=(--deploy-policy "$policy/deployment.json" --connections "$policy/connections.json" --workflow-policy "$policy/workflow.json")
+        "$FCS_BIN" host prepare "$policy/request.json" > "$policy/generated.json"
+        # Keep cluster declarations and restrictions. Use rank-local deployment resources.
+        cp "$site"/{packs,connections,site_config}.yaml "$policy/"
+        if [[ -f "$site/policy.yaml" ]]; then cp "$site/policy.yaml" "$policy/"; fi
+        site=$policy
     fi
+    args+=(--site "$site" --bootstrap "$runtime/job/bootstrap.json"
+           --cert "$tls/certs/rank$rank.pem" --key "$tls/certs/rank$rank.key"
+           --bind "0.0.0.0:$port" --wait "${STARTUP_TIMEOUT_SECONDS:-120}s"
+           --network-state "$runtime/network-$rank" --log-dir "$runtime/logs/rank-$rank"
+           --job-dir "$FLEXSERV_JOB_DIR/runtime/job-files")
     # FLEXSERV_TRUST_REMOTE_CODE is only inherited metadata in this iteration.
     unset FLEXSERV_ADMIN_SECRET FCS_MCP_TOKEN FLEXSERV_TOKEN RAND_TOKEN GATEWAY_VLLM_API_KEY PACK_TO_LOAD
-    exec "$FCS_BIN" ${args[@]+"${args[@]}"}
+    exec "$FCS_BIN" "${args[@]}"
 }
 wait_marker() {
     local marker=$1 end=$((SECONDS+STARTUP_TIMEOUT_SECONDS))
     while [[ ! -f "$marker" ]]; do
         kill -0 "$GATEWAY_PID" 2>/dev/null || { wait "$GATEWAY_PID"; return 1; }
+        if [[ -n ${SRUN_PID:-} ]] && ! kill -0 "$SRUN_PID" 2>/dev/null; then
+            echo 'FCS exited before registration. Check logs/fcs.log.' >&2; return 1
+        fi
         [[ ! -f "$FLEXSERV_RUNTIME/failed.json" ]] || { echo 'Gateway initialization failed; inspect logs.' >&2; return 1; }
         (( SECONDS < end )) || { echo "Startup timed out waiting for ${marker##*/}." >&2; return 1; }
         sleep 0.2
     done
 }
 prepare_job_config() {
-    local job end_text end now node rank=0 addresses endpoints='{}' tools packs=null digest=
+    local job end_text end now node rank=0 addresses endpoints='{}' tools packs
     job=$(TZ=UTC scontrol show job -o "$SLURM_JOB_ID")
     end_text=$(printf '%s\n' "$job" | tr ' ' '\n' | sed -n 's/^EndTime=//p')
     end=$(utc_epoch "$end_text") || return
@@ -75,22 +89,13 @@ prepare_job_config() {
     (( rank > 0 )) && [[ $(LC_ALL=C sort -u "$FLEXSERV_RUNTIME/nodes.txt" | wc -l) -eq "$rank" ]] || {
         echo 'Empty or duplicate Slurm node list.' >&2; return 1;
     }
-    if [[ ${FLEXSERV_PACK_MODE:-legacy} == multi ]]; then
-        packs=$(jq -c '.packs' "$FLEXSERV_JOB_DIR/runtime/packs.json")
-        tools=$(jq -c '.visible_tools + ["gateway.operations.status","gateway.operations.result","gateway.operations.cancel","gateway.operations.list"] | unique' "$FLEXSERV_JOB_DIR/runtime/packs.json")
-    else
-        # Legacy bundles expose identity lines from their checked extracted catalog.
-        digest=$(file_sha256 "$FLEXSERV_JOB_DIR/runtime/pack/checksums.sha256")
-        tools=$({
-        while IFS= read -r -d '' node; do
-            awk '/^  name: / {name=$2} /^  visibility: true$/ {visible=1} END {if(visible) print name}' "$node"
-        done < <(find "$FLEXSERV_JOB_DIR/runtime/pack/fcs_tools" -name tool.yaml -type f -print0)
-        printf '%s\n' gateway.operations.status gateway.operations.result gateway.operations.cancel gateway.operations.list
-        } | LC_ALL=C sort -u | jq -Rsc 'split("\n")|map(select(length>0))')
-    fi
+    local port=${FLEXSERV_FCS_PORT:-18200} fae=${FLEXSERV_FAE_HOST:-$(head -n 1 "$FLEXSERV_RUNTIME/nodes.txt")}
+    valid_port "$port" && [[ "$port" != "${LOCAL_PORT:-}" ]] || { echo 'Invalid FCS port.' >&2; return 1; }
+    packs=$(jq -ce '[.packs[].pin] | select(length>0 and all(.[]; .id and .version and .sha256 and .publisher_pub))' "$FLEXSERV_JOB_DIR/runtime/packs.json") || return
+    tools=$(jq -c '.visible_tools + ["gateway.operations.status","gateway.operations.result","gateway.operations.cancel","gateway.operations.list"] | unique' "$FLEXSERV_JOB_DIR/runtime/packs.json")
     jq -n --arg job "$SLURM_JOB_ID" --arg run "$FLEXSERV_RUN_ID" --arg runtime "$FLEXSERV_RUNTIME" \
-        --arg root "$FLEXSERV_JOB_DIR" --arg until "$(utc_timestamp "$end")" --arg principal "$MCP_PRINCIPAL" \
-        --arg digest "$digest" --argjson packs "$packs" \
+        --arg root "$FLEXSERV_USER_ROOT" --arg fae "$fae" --argjson port "$port" --arg until "$(utc_timestamp "$end")" --arg principal "$MCP_PRINCIPAL" \
+        --argjson packs "$packs" \
         --argjson timeout "$STARTUP_TIMEOUT_SECONDS" --argjson tools "$tools" --argjson endpoints "$endpoints" \
         --arg model "${FLEXSERV_MODEL_ID:-}" --argjson credential "$([[ -n ${FCS_VLLM_API_KEY:-} ]] && echo true || echo false)" \
         -f "$FLEXSERV_JOB_DIR/scripts/job-launch.jq" > "$FLEXSERV_RUNTIME/job-launch.json"
@@ -98,8 +103,14 @@ prepare_job_config() {
 }
 launch_flexserv() {
     export FLEXSERV_RUN_ID="run-$(secure_random_hex 16)"
-    export FLEXSERV_RUNTIME="$FLEXSERV_JOB_DIR/runtime/$FLEXSERV_RUN_ID"
-    mkdir -p "$FLEXSERV_RUNTIME"; chmod 700 "$FLEXSERV_RUNTIME"
+    export FLEXSERV_RUNTIME="$FLEXSERV_USER_ROOT/runs/$FLEXSERV_RUN_ID"
+    local path
+    for path in runs config/tls artifacts; do
+        no_link_path "$FLEXSERV_USER_ROOT" "$path" || return 1
+        mkdir -p "$FLEXSERV_USER_ROOT/$path"
+    done
+    mkdir -m 700 "$FLEXSERV_RUNTIME" "$FLEXSERV_USER_ROOT/config/tls/$FLEXSERV_RUN_ID" "$FLEXSERV_USER_ROOT/artifacts/$FLEXSERV_RUN_ID"
+    mkdir -p "$FLEXSERV_RUNTIME/logs" "$FLEXSERV_JOB_DIR/runtime/job-files"
     scontrol show hostnames "$SLURM_JOB_NODELIST" > "$FLEXSERV_RUNTIME/nodes.txt"
     chmod 600 "$FLEXSERV_RUNTIME/nodes.txt"
     prepare_job_config
@@ -119,7 +130,7 @@ launch_flexserv() {
         --mcp-allowed-host "$NODE_HOSTNAME_DOMAIN:$LOCAL_PORT" \
         --mcp-allowed-host "${OSC_ONDEMAND_HOST:-ondemand.osc.edu}" \
         --mcp-allowed-host "${FLEXSERV_PUBLIC_HOST:-$NODE_HOSTNAME_DOMAIN}:${LOGIN_PORT:-$LOCAL_PORT}" \
-        --log-file "$FLEXSERV_JOB_DIR/logs/gateway.log" --trace-log-file "$FLEXSERV_JOB_DIR/logs/trace.log" \
+        --log-file "$FLEXSERV_RUNTIME/logs/gateway.log" --trace-log-file "$FLEXSERV_RUNTIME/logs/trace.log" \
         --startup-lock-file "$FLEXSERV_RUNTIME/start.lock" --readiness-lock-file "$FLEXSERV_RUNTIME/ready.lock" \
         --runtime-config-dir "$FLEXSERV_RUNTIME/gateway" --fetch-state-dir "$FLEXSERV_RUNTIME/fetch" \
         --pub-model-repo "$PUB_MODEL_REPO" --pri-model-repo "$PRI_MODEL_REPO" \
@@ -128,10 +139,11 @@ launch_flexserv() {
     wait_marker "$FLEXSERV_RUNTIME/config-ready.json"
     local count
     count=$(wc -l < "$FLEXSERV_RUNTIME/nodes.txt")
-    srun --overlap --exact --nodes="$count" --ntasks="$count" --ntasks-per-node=1 \
+    (unset FLEXSERV_ADMIN_SECRET FCS_MCP_TOKEN FLEXSERV_TOKEN RAND_TOKEN GATEWAY_VLLM_API_KEY PACK_TO_LOAD
+    exec srun --overlap --exact --nodes="$count" --ntasks="$count" --ntasks-per-node=1 \
         --cpus-per-task="$FCS_CPUS_PER_TASK" --kill-on-bad-exit=1 --export=ALL \
         bash "$FLEXSERV_JOB_DIR/app/run_flexserv.sh" --fcs-worker "$FLEXSERV_RUNTIME" \
-        >> "$FLEXSERV_JOB_DIR/logs/fcs.log" 2>&1 &
+        >> "$FLEXSERV_JOB_DIR/logs/fcs.log" 2>&1) &
     SRUN_PID=$!
     wait_marker "$FLEXSERV_RUNTIME/ready.json"
 }
@@ -153,12 +165,13 @@ cleanup_flexserv() {
     done
     if [[ -n ${FLEXSERV_RUN_ID:-} ]]; then
         [[ "$FLEXSERV_RUN_ID" =~ ^run-[a-f0-9]{32}$ ]] || { echo 'Invalid owned run ID.' >&2; return 1; }
-        parent="$FLEXSERV_JOB_DIR/tmp/tls"; leaf="$parent/$FLEXSERV_RUN_ID"
+        parent="$FLEXSERV_USER_ROOT/config/tls"; leaf="$parent/$FLEXSERV_RUN_ID"
+        no_link_path "$FLEXSERV_USER_ROOT" "config/tls/$FLEXSERV_RUN_ID" || return 1
         [[ ! -L "$FLEXSERV_JOB_DIR/tmp" && ! -L "$parent" && ! -L "$leaf" ]] || {
             echo 'Refusing linked TLS cleanup path.' >&2; return 1;
         }
         rm -rf -- "$leaf"
-        rmdir "$parent" 2>/dev/null || true
+
     fi
     concrete_cleanup_site_resources
 }
