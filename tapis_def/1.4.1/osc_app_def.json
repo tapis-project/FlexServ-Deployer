@@ -65,16 +65,28 @@
                     "arg": "--device auto"
                 },
                 {
-                    "name": "dtype",
-                    "description": "Model dtype passed to the backend.",
+                    "name": "servingProfile",
+                    "description": "Choose a serving profile. Options include auto, baseline, decode, latency (alias extreme), prefill, memory and balanced.",
                     "inputMode": "INCLUDE_BY_DEFAULT",
-                    "arg": "--dtype bfloat16"
+                    "arg": "--serving-profile decode"
+                },
+                {
+                    "name": "dtype",
+                    "description": "Override the profile's data type with inherit, auto, float16, bfloat16 or float32.",
+                    "inputMode": "INCLUDE_ON_DEMAND",
+                    "arg": "--dtype auto"
                 },
                 {
                     "name": "attnImplementation",
-                    "description": "Attention implementation passed to the backend.",
+                    "description": "Select inherit, auto, eager, sdpa, flash_attention_2, flash_attention_3 or flash_attention_4. Auto checks hardware and kernel support.",
                     "inputMode": "INCLUDE_BY_DEFAULT",
-                    "arg": "--attn-implementation sdpa"
+                    "arg": "--attn-implementation auto"
+                },
+                {
+                    "name": "useKernels",
+                    "description": "Set the optional kernel policy to auto, true, false or inherit. Auto selects compatible kernels.",
+                    "inputMode": "INCLUDE_BY_DEFAULT",
+                    "arg": "--use-kernels auto"
                 },
                 {
                     "name": "modelTimeout",
@@ -84,8 +96,8 @@
                 },
                 {
                     "name": "quantization",
-                    "description": "Backend quantization mode.",
-                    "inputMode": "INCLUDE_BY_DEFAULT",
+                    "description": "Select none, bnb-4bit, bnb-8bit or checkpoint. Profiles do not enable quantization automatically.",
+                    "inputMode": "INCLUDE_ON_DEMAND",
                     "arg": "--quantization none"
                 },
                 {
@@ -96,9 +108,21 @@
                 },
                 {
                     "name": "continuousBatching",
-                    "description": "Whether continuous batching is enabled.",
+                    "description": "Choose auto, true, false or inherit. Auto allows sequential fallback when the model lacks continuous batching support.",
+                    "inputMode": "INCLUDE_ON_DEMAND",
+                    "arg": "--continuous-batching auto"
+                },
+                {
+                    "name": "cbHybridCache",
+                    "description": "Select auto, off or qwen3.5. Auto detects supported unquantized dense Qwen3.5 models for hybrid paging.",
                     "inputMode": "INCLUDE_BY_DEFAULT",
-                    "arg": "--continuous-batching false"
+                    "arg": "--cb-hybrid-cache auto"
+                },
+                {
+                    "name": "compile",
+                    "description": "Set the compilation policy to true, false, auto or inherit.",
+                    "inputMode": "INCLUDE_ON_DEMAND",
+                    "arg": "--compile false"
                 },
                 {
                     "name": "isDistributed",

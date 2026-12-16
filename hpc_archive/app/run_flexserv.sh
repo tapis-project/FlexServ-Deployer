@@ -9,7 +9,7 @@ set -e
 # Parse arguments (supports both named args in any order and legacy positional args)
 print_usage() {
     echo "Usage (named, order-independent):"
-    echo "  $0 [--site <name>] [--login-port <port>] [--is-distributed <0|1>] [--flexserv-port <port>] [--secret <secret>] [--model-name <model>] [--device <device>] [--dtype <dtype>] [--attn-implementation <impl>] [--model-timeout <seconds>] [--quantization <mode|bnb-4bit|bnb-8bit>] [--trust-remote-code <true|false>] [--continuous-batching <true|false>] [--enable-https]"
+    echo "  $0 [--site <name>] [--login-port <port>] [--model-name <model>] [options]"
     echo "  $0 --site tacc --login-port 18080 --secret flexserv"
     echo ""
     echo "Usage (legacy positional):"
@@ -21,15 +21,28 @@ print_usage() {
     echo "  --secret                        FlexServ auth secret (default: TAP token / flexserv)"
     echo "  --model-name                    Default FlexServ private model ID (default: Qwen/Qwen3.5-0.8B)"
     echo "  --device                        Backend device (default: auto)"
-    echo "  --dtype                         Backend dtype (default: bfloat16)"
-    echo "  --attn-implementation           Attention implementation (default: sdpa)"
+    echo "  --serving-profile               auto, baseline, decode, latency (alias extreme), prefill, memory, balanced"
+    echo "  --dtype, --attn-implementation  Optional overrides for the serving profile"
     echo "  --model-timeout                 Backend model timeout seconds (default: 86400)"
-    echo "  --quantization                  Quantization mode for backend (default: none)"
+    echo "  --quantization                  none, bnb-4bit, bnb-8bit or checkpoint"
     echo "  --trust-remote-code             Whether to trust remote code execution (default: false)"
-    echo "  --continuous-batching           Whether to enable continuous batching (default: false)"
     echo "  --login-port                    Login node port for reverse tunnel (required unless TAP allocates one)"
+    echo "  --distributed, --single-node    Enable or disable multi-node mode"
     echo "  --is-distributed                Multi-node distributed mode (0/1, default: 0)"
     echo "  --enable-https                  Whether to enable HTTPS in gateway mode (default: disabled)"
+    echo ""
+    echo "Runtime policies (bare flag enables, --no-<name> disables, or pass true/false/auto/inherit):"
+    echo "  --continuous-batching, --compile, --use-kernels, --compile-dynamic, --compile-fullgraph"
+    echo "  --cb-prefix-caching, --cb-use-cuda-graph, --cb-async-batching"
+    echo ""
+    echo "Additional runtime options (each requires a value):"
+    echo "  --compile-mode, --cache-implementation, --max-cache-len, --prefill-chunk-size"
+    echo "  --bnb-4bit-compute-dtype, --max-outstanding-requests"
+    echo "  --cb-hybrid-cache (auto/off/qwen3.5), --cb-page-size (alias --cb-block-size)"
+    echo "  --cb-num-blocks, --cb-max-blocks-per-request, --cb-max-batch-tokens"
+    echo "  --cb-max-requests-per-batch, --cb-max-memory-percent, --cb-compile-level"
+    echo "  --cb-scheduler, --cb-safety-margin, --cb-cpu-offload-gib, --cb-max-queue-size"
+    echo "Explicit runtime options override BACKEND_* and FLEXSERV_* settings and profile defaults."
 }
 
 FLEXSERV_PORT=8000
@@ -40,12 +53,40 @@ HPC_SITE_NAME_CLI=""
 IS_DISTRIBUTED=0
 ENABLE_HTTPS=0
 DEVICE="${FLEXSERV_DEVICE:-auto}"
-DTYPE="${FLEXSERV_DTYPE:-bfloat16}"
-ATTN_IMPLEMENTATION="${FLEXSERV_ATTN_IMPL:-sdpa}"
 MODEL_TIMEOUT="${FLEXSERV_MODEL_TIMEOUT:-86400}"
-QUANTIZATION="${FLEXSERV_QUANTIZATION:-none}"
 TRUST_REMOTE_CODE="${FLEXSERV_TRUST_REMOTE_CODE:-false}"
-CONTINUOUS_BATCHING="${FLEXSERV_CONTINUOUS_BATCHING:-false}"
+RUNTIME_FLAGS=()
+RUNTIME_SEEN=()
+
+normalize_runtime_policy() {
+    case "$1" in
+        true|on|1|yes) echo true ;;
+        false|off|0|no) echo false ;;
+        auto|inherit) echo "$1" ;;
+        *) echo "ERROR: $2 must be true, false, auto or inherit" >&2; return 1 ;;
+    esac
+}
+
+add_runtime_arg() {
+    local flag="$1" value="$2" seen
+    case "$flag" in
+        --continuous-batching|--compile|--use-kernels|--compile-dynamic|--compile-fullgraph|--cb-prefix-caching|--cb-use-cuda-graph|--cb-async-batching)
+            value=$(normalize_runtime_policy "$value" "$flag") || exit 1
+        ;;
+        --prefill-chunk-size)
+            if [ "$value" = off ]; then value=false; fi
+        ;;
+    esac
+    for seen in "${RUNTIME_SEEN[@]}"; do
+        if [ "$seen" = "$flag" ]; then
+            echo "ERROR: duplicate runtime override: $flag" >&2
+            exit 1
+        fi
+    done
+    RUNTIME_SEEN+=("$flag")
+    RUNTIME_FLAGS+=("$flag" "$value")
+}
+
 CONTAINER_TRANSFORMERS_BACKEND_SERVER="${FLEXSERV_TRANSFORMERS_BACKEND_SERVER:-/app/flexserv/backend/backend_server.py}"
 
 if [ "$#" -gt 0 ] && [[ "$1" == -* ]]; then
@@ -87,14 +128,6 @@ if [ "$#" -gt 0 ] && [[ "$1" == -* ]]; then
             DEVICE="$2"
             shift 2
             ;;
-        --dtype)
-            DTYPE="$2"
-            shift 2
-            ;;
-        --attn-implementation)
-            ATTN_IMPLEMENTATION="$2"
-            shift 2
-            ;;
         --model-timeout)
             MODEL_TIMEOUT="$2"
             shift 2
@@ -103,17 +136,41 @@ if [ "$#" -gt 0 ] && [[ "$1" == -* ]]; then
             ENABLE_HTTPS=1
             shift
             ;;
-        --quantization)
-            QUANTIZATION="$2"
-            shift 2
-            ;;
         --trust-remote-code)
             TRUST_REMOTE_CODE="$2"
             shift 2
             ;;
-        --continuous-batching)
-            CONTINUOUS_BATCHING="$2"
+        --serving-profile|--dtype|--attn-implementation|--quantization|--compile-mode|\
+            --cache-implementation|--max-cache-len|--prefill-chunk-size|--bnb-4bit-compute-dtype|\
+            --cb-page-size|--cb-block-size|--cb-num-blocks|--cb-max-blocks-per-request|\
+            --cb-max-batch-tokens|--cb-max-requests-per-batch|--cb-max-memory-percent|\
+            --cb-compile-level|--cb-hybrid-cache|--cb-scheduler|--cb-safety-margin|\
+            --cb-cpu-offload-gib|--cb-max-queue-size|--max-outstanding-requests)
+            if [ "$#" -lt 2 ] || [[ -z "$2" || "$2" == --* || "$2" == -h ]]; then
+                echo "ERROR: $1 requires a value" >&2
+                exit 1
+            fi
+            flag="$1"
+            [ "$flag" != "--cb-block-size" ] || flag="--cb-page-size"
+            add_runtime_arg "$flag" "$2"
             shift 2
+            ;;
+        --continuous-batching|--compile|--use-kernels|--compile-dynamic|--compile-fullgraph|\
+            --cb-prefix-caching|--cb-use-cuda-graph|--cb-async-batching)
+            flag="$1"
+            value="true"
+            shift
+            if [ "$#" -gt 0 ] && [[ "$1" != --* && "$1" != -h ]]; then
+                value="$1"
+                shift
+            fi
+            add_runtime_arg "$flag" "$value"
+            ;;
+        --no-continuous-batching|--no-compile|--no-use-kernels|--no-compile-dynamic|\
+            --no-compile-fullgraph|--no-cb-prefix-caching|--no-cb-use-cuda-graph|\
+            --no-cb-async-batching)
+            add_runtime_arg "--${1#--no-}" "false"
+            shift
             ;;
         -h | --help)
             print_usage
@@ -138,9 +195,9 @@ elif [ "$#" -gt 0 ]; then
     LOGIN_PORT=${4:-""}
     IS_DISTRIBUTED=${5:-0}
     ENABLE_HTTPS=${6:-0}
-    QUANTIZATION=${7:-${QUANTIZATION}}
+    if [ -n "${7:-}" ]; then add_runtime_arg "--quantization" "$7"; fi
     TRUST_REMOTE_CODE=${8:-${TRUST_REMOTE_CODE}}
-    CONTINUOUS_BATCHING=${9:-${CONTINUOUS_BATCHING}}
+    if [ -n "${9:-}" ]; then add_runtime_arg "--continuous-batching" "$9"; fi
 fi
 
 HUGGINGFACE_TOKEN=${HUGGINGFACE_TOKEN:-""}
@@ -460,10 +517,8 @@ echo "Detected architecture: ${RAW_ARCH} (image arch code: ${ARCH_CODE})"
 echo "Apptainer image: ${APPTAINER_IMAGE}"
 echo "Default model name: ${MODEL_NAME}"
 echo "Device: ${DEVICE}"
-echo "DType: ${DTYPE}"
-echo "Attention implementation: ${ATTN_IMPLEMENTATION}"
 echo "Model timeout: ${MODEL_TIMEOUT}"
-echo "Quantization: ${QUANTIZATION}"
+echo "Runtime overrides from command line: ${RUNTIME_FLAGS[*]:-(profile defaults)}"
 echo "FlexServ owner: ${FLEXSERV_OWNER}"
 echo "FlexServ token: ${FLEXSERV_SECRET}"
 
@@ -567,10 +622,10 @@ if [[ "$TRUST_REMOTE_CODE" == "true" ]] || [[ "$TRUST_REMOTE_CODE" == "1" ]]; th
     GATEWAY_BACKEND_FLAGS+=("--backend-trust-remote-code")
 fi
 
-if [[ "$CONTINUOUS_BATCHING" == "true" ]] || [[ "$CONTINUOUS_BATCHING" == "1" ]]; then
-    BACKEND_SERVER_FLAGS+=("--continuous-batching")
-    GATEWAY_BACKEND_FLAGS+=("--backend-continuous-batching")
-fi
+GATEWAY_RUNTIME_ARGS=()
+for ((runtime_index=0; runtime_index<${#RUNTIME_FLAGS[@]}; runtime_index+=2)); do
+    GATEWAY_RUNTIME_ARGS+=("--backend-${RUNTIME_FLAGS[runtime_index]#--}" "${RUNTIME_FLAGS[runtime_index+1]}")
+done
 
 APPTAINER_GATEWAY_TLS_ENVS=()
 if [ "$ENABLE_HTTPS" -ne 0 ]; then
@@ -605,6 +660,39 @@ COMMON_APPTAINER_ARGS=(
     --env "CC=/usr/bin/gcc"
     --env "CXX=/usr/bin/g++"
 )
+
+# These values remain environment inputs; explicit argv wins in the Python resolver.
+for runtime_env in \
+    BACKEND_SERVING_PROFILE FLEXSERV_SERVING_PROFILE BACKEND_DTYPE FLEXSERV_DTYPE \
+    BACKEND_ATTN_IMPLEMENTATION FLEXSERV_ATTN_IMPLEMENTATION BACKEND_QUANTIZATION FLEXSERV_QUANTIZATION \
+    BACKEND_COMPILE_MODE FLEXSERV_COMPILE_MODE BACKEND_CACHE_IMPLEMENTATION FLEXSERV_CACHE_IMPLEMENTATION \
+    BACKEND_MAX_CACHE_LEN FLEXSERV_MAX_CACHE_LEN BACKEND_PREFILL_CHUNK_SIZE FLEXSERV_PREFILL_CHUNK_SIZE \
+    BACKEND_BNB_4BIT_COMPUTE_DTYPE FLEXSERV_BNB_4BIT_COMPUTE_DTYPE BACKEND_CB_PAGE_SIZE FLEXSERV_CB_PAGE_SIZE \
+    BACKEND_CB_NUM_BLOCKS FLEXSERV_CB_NUM_BLOCKS BACKEND_CB_MAX_BLOCKS_PER_REQUEST FLEXSERV_CB_MAX_BLOCKS_PER_REQUEST \
+    BACKEND_CB_MAX_BATCH_TOKENS FLEXSERV_CB_MAX_BATCH_TOKENS BACKEND_CB_MAX_REQUESTS_PER_BATCH FLEXSERV_CB_MAX_REQUESTS_PER_BATCH \
+    BACKEND_CB_MAX_MEMORY_PERCENT FLEXSERV_CB_MAX_MEMORY_PERCENT BACKEND_CB_COMPILE_LEVEL FLEXSERV_CB_COMPILE_LEVEL \
+    BACKEND_CB_HYBRID_CACHE FLEXSERV_CB_HYBRID_CACHE BACKEND_CB_SCHEDULER FLEXSERV_CB_SCHEDULER BACKEND_CB_SAFETY_MARGIN FLEXSERV_CB_SAFETY_MARGIN \
+    BACKEND_CB_CPU_OFFLOAD_GIB FLEXSERV_CB_CPU_OFFLOAD_GIB BACKEND_CB_MAX_QUEUE_SIZE FLEXSERV_CB_MAX_QUEUE_SIZE \
+    BACKEND_MAX_OUTSTANDING_REQUESTS FLEXSERV_MAX_OUTSTANDING_REQUESTS BACKEND_CONTINUOUS_BATCHING FLEXSERV_CONTINUOUS_BATCHING \
+    BACKEND_COMPILE FLEXSERV_COMPILE BACKEND_USE_KERNELS FLEXSERV_USE_KERNELS \
+    BACKEND_COMPILE_DYNAMIC FLEXSERV_COMPILE_DYNAMIC BACKEND_COMPILE_FULLGRAPH FLEXSERV_COMPILE_FULLGRAPH \
+    BACKEND_CB_PREFIX_CACHING FLEXSERV_CB_PREFIX_CACHING BACKEND_CB_USE_CUDA_GRAPH FLEXSERV_CB_USE_CUDA_GRAPH \
+    BACKEND_CB_ASYNC_BATCHING FLEXSERV_CB_ASYNC_BATCHING BACKEND_CB_BLOCK_SIZE FLEXSERV_CB_BLOCK_SIZE \
+    BACKEND_ATTN_IMPL FLEXSERV_ATTN_IMPL
+do
+    if declare -p "$runtime_env" >/dev/null 2>&1; then
+        runtime_value="${!runtime_env}"
+        case "$runtime_env" in
+            *_CONTINUOUS_BATCHING|*_COMPILE|*_USE_KERNELS|*_COMPILE_DYNAMIC|*_COMPILE_FULLGRAPH|*_CB_PREFIX_CACHING|*_CB_USE_CUDA_GRAPH|*_CB_ASYNC_BATCHING)
+                runtime_value=$(normalize_runtime_policy "$runtime_value" "$runtime_env") || exit 1
+            ;;
+            *_PREFILL_CHUNK_SIZE)
+                if [ "$runtime_value" = off ]; then runtime_value=false; fi
+            ;;
+        esac
+        COMMON_APPTAINER_ARGS+=(--env "${runtime_env}=${runtime_value}")
+    fi
+done
 
 echo "SLURM_GPUS_ON_NODE=${SLURM_GPUS_ON_NODE:-unset}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -654,10 +742,8 @@ if [ "$IS_DISTRIBUTED" -ne 0 ]; then
         --port "${FLEXSERV_PORT}" \
         --flexserv-token "${FLEXSERV_SECRET}" \
         --device "${DEVICE}" \
-        --dtype "${DTYPE}" \
-        --attn-implementation "${ATTN_IMPLEMENTATION}" \
         --model-timeout "${MODEL_TIMEOUT}" \
-        --quantization "${QUANTIZATION}" \
+        "${RUNTIME_FLAGS[@]}" \
         "${BACKEND_SERVER_FLAGS[@]}"
 else
     echo "Launching FlexServ container in SINGLE-NODE NORMAL mode..."
@@ -676,10 +762,8 @@ else
         --backend-server "${CONTAINER_TRANSFORMERS_BACKEND_SERVER}" \
         --flexserv-token "${FLEXSERV_SECRET}" \
         --backend-device "${DEVICE}" \
-        --backend-dtype "${DTYPE}" \
         --backend-model-timeout "${MODEL_TIMEOUT}" \
-        --backend-quantization "${QUANTIZATION}" \
-        --backend-attn-implementation "${ATTN_IMPLEMENTATION}" \
+        "${GATEWAY_RUNTIME_ARGS[@]}" \
         "${GATEWAY_BACKEND_FLAGS[@]}"
 fi
 
