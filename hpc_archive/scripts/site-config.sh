@@ -16,6 +16,9 @@ load_runtime_site() {
     export FLEXSERV_SITE_CONFIG_FILE FLEXSERV_SITE_ID FLEXSERV_SYSTEM_ID SLURM_JOB_PARTITION
     "$GATEWAY_BIN" --site-config-info | jq -e --arg hash "$digest" '.mode=="runtime" and .sha256==$hash' >/dev/null || return
     json=$("$FCS_BIN" host show-site-config --format json) || return
+    "$GATEWAY_BIN" --show-site-system-config | jq -e --argjson fcs "$json" '. == $fcs' >/dev/null || {
+        echo 'Gateway and FCS resolved different cluster settings.' >&2; return 1;
+    }
     jq -e --arg site "$FLEXSERV_SITE_ID" --arg system "$FLEXSERV_SYSTEM_ID" --arg part "$SLURM_JOB_PARTITION" '
         .site_id==$site and .system_id==$system and .slurm_partition_id==$part and
         ([.flexserv_user_resource_dir,.private_model_repo_path,.public_model_repo_path,.venv_root_path,

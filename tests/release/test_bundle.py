@@ -194,11 +194,12 @@ class Bundle(unittest.TestCase):
         variables={v['key']:v['value'] for v in parameters['envVariables']}
         self.assertEqual(variables['FLEXSERV_RUNTIME_ROOT'],'HOST_EVAL($SCRATCH)/flexserv')
         self.assertEqual(variables['PACK_TO_LOAD'],'tapis-pack.zip;vllm-pack.zip')
-        self.assertEqual({v['key'] for v in parameters['envVariables']} & {'PRI_MODEL_REPO','PUB_MODEL_REPO'}, {'PRI_MODEL_REPO','PUB_MODEL_REPO'})
+        self.assertTrue({'FLEXSERV_SITE_CONFIG_FILE','FLEXSERV_SYSTEM_ID','FLEXSERV_SITE_ID','FLEXSERV_FCS_SITE_DIR'} <= variables.keys())
         self.assertEqual({v['arg'] for v in parameters['appArgs']},{'--enable-https','--trust-remote-code','--control-plane-only'})
         result=subprocess.check_output(['bash',str(ROOT/'tapis_def/1.5.0/prepare-job.sh')],
-            env=dict(os.environ,TAPIS_EXEC_SYSTEM_ID='fixture-system',TAPIS_LOGICAL_QUEUE='fixture',TAPIS_ALLOCATION='fixture123',FLEXSERV_RUNTIME_ROOT='/scratch/fixture state',PACK_TO_LOAD='./custom one.zip;vllm-pack.zip'),text=True)
+            env=dict(os.environ,FLEXSERV_SITE_CONFIG_FILE='/cluster/config path.yaml',TAPIS_EXEC_SYSTEM_ID='fixture-system',TAPIS_LOGICAL_QUEUE='fixture',TAPIS_ALLOCATION='fixture123',FLEXSERV_RUNTIME_ROOT='/scratch/fixture state',PACK_TO_LOAD='./custom one.zip;vllm-pack.zip'),text=True)
         job=json.loads(result);self.assertEqual(job['appId'],app['id']);self.assertEqual(job['appVersion'],app['version'])
+        self.assertEqual({v['key']:v['value'] for v in job['parameterSet']['envVariables']}['FLEXSERV_SITE_CONFIG_FILE'],'/cluster/config path.yaml')
         flags={arg['name']:arg['include'] for arg in job['parameterSet']['appArgs']}
         self.assertEqual(flags,dict(enableHttps=False,trustRemoteCode=False,controlPlaneOnly=True))
         self.assertEqual(job['parameterSet']['schedulerOptions'][0]['arg'],'-A fixture123')

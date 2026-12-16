@@ -110,7 +110,7 @@ launch_flexserv() {
         mkdir -p "$FLEXSERV_USER_ROOT/$path"
     done
     mkdir -m 700 "$FLEXSERV_RUNTIME" "$FLEXSERV_USER_ROOT/config/tls/$FLEXSERV_RUN_ID" "$FLEXSERV_USER_ROOT/artifacts/$FLEXSERV_RUN_ID"
-    mkdir -p "$FLEXSERV_RUNTIME/logs" "$FLEXSERV_JOB_DIR/runtime/job-files"
+    mkdir -p "$FLEXSERV_USER_ROOT/artifacts/$FLEXSERV_RUN_ID/reports" "$FLEXSERV_RUNTIME/logs" "$FLEXSERV_JOB_DIR/runtime/job-files"
     scontrol show hostnames "$SLURM_JOB_NODELIST" > "$FLEXSERV_RUNTIME/nodes.txt"
     chmod 600 "$FLEXSERV_RUNTIME/nodes.txt"
     prepare_job_config

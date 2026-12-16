@@ -7,7 +7,7 @@ export FLEXSERV_JOB_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P
 if [[ ${1:-} == --help ]]; then
     echo 'Usage: run_flexserv.sh [--enable-https] [--trust-remote-code] [--control-plane-only]'
     echo 'Runs Gateway on the first Slurm node and one FCS on every allocated node.'
-    echo 'PRI_MODEL_REPO and PUB_MODEL_REPO are environment variables.'
+    echo 'Set FLEXSERV_SITE_CONFIG_FILE, FLEXSERV_SITE_ID, FLEXSERV_SYSTEM_ID and FLEXSERV_FCS_SITE_DIR.'
     echo 'Public HTTP is the default; internal Gateway/FCS mutual TLS is always enabled.'
     exit 0
 fi

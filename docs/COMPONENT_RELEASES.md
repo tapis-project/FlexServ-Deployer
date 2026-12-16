@@ -17,8 +17,28 @@ each archive and all seven together. The resource and connection fixtures under
 tests/release/qualification-site come from FlexServ-FCS-Pack at ff02a9f.
 They are used for offline checks only.
 
-Supply the cluster's site_config.yaml and connections.yaml in the extracted
-site directory before pack preparation. The site must define the resources
-and connections referenced by the selected packs. The default PACK_TO_LOAD
-is tapis-pack.zip;vllm-pack.zip. A successful assembly verifies the release
-inputs and pack trust. Slurm startup still needs a separate on-cluster test.
+## Runtime setup
+
+Use the same absolute paths on every node. Set `FLEXSERV_SITE_CONFIG_FILE`
+to the cluster catalog. Alpha1 supports schema 4 and 5 with two resource
+roots and partitions per system. The catalog at FlexServ-Site-Configs
+commit `a2adc74` uses this layout. Set `FLEXSERV_SITE_ID` and
+`FLEXSERV_SYSTEM_ID` to exact catalog keys. Slurm selects the partition.
+An optional `FLEXSERV_SITE_CONFIG_SHA256` pins the file. Both binaries
+must agree on the resolved configuration. The public model pool must exist
+and the user root must be private and owned by the job account.
+
+Set `FLEXSERV_FCS_SITE_DIR` to the host policy directory, defaulting to the
+extracted `site/`. Supply FCS resource sets in `site_config.yaml` and
+connections in `connections.yaml`. These are separate from the cluster
+catalog. Provide `policy.yaml` for the permitted agent roles and
+`resources.yaml` for site resources as needed. Backend preparation generates
+rank-specific deployment resources. The verified bundle supplies `packs.yaml`.
+The default PACK_TO_LOAD is `tapis-pack.zip;vllm-pack.zip`.
+
+Ranks listen on `FLEXSERV_FCS_PORT` (default 18200). Gateway registration
+uses `FLEXSERV_FAE_HOST` (default first allocated node) on a dynamic port.
+Allow these internal connections across allocated nodes. The workflow runs
+the released binaries with a single simulated Slurm rank and checks
+registration and TLS cleanup. Test multi-node network access and GPU
+provisioning on the target cluster.
