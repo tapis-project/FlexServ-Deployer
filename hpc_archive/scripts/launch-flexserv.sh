@@ -6,7 +6,7 @@ fcs_worker() {
     export FLEXSERV_JOB_DIR=$1
     select_arch
     local runtime=$2 rank=${SLURM_PROCID:?Missing Slurm rank}
-    FCS_BIN="$FLEXSERV_JOB_DIR/bin/flexserv-capability-server-$ARCH.bin"
+    FCS_BIN="$FLEXSERV_JOB_DIR/bin/fcs-$ARCH.bin"
     local args=(--slurm-rank-config "$runtime/rank-launch.json")
     if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 ]]; then
         local policy="$runtime/config/host-$rank" node=${SLURMD_NODENAME:-$(hostname -f)} bind raw packs=null digest=

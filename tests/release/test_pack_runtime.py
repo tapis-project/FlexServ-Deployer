@@ -18,13 +18,13 @@ class PackRuntime(unittest.TestCase):
         (root / 'tmp').mkdir(); (root / 'runtime').mkdir(); (root / 'bin').mkdir()
         tag = root / 'pack-tag.txt'; tag.write_text('pack-v1.5.0-alpha-2\n')
         (root / 'checksums.sha256').write_text(hashlib.sha256(tag.read_bytes()).hexdigest() + '  pack-tag.txt\n')
-        server = root / 'bin/flexserv-capability-server-amd64.bin'
+        server = root / 'bin/fcs-amd64.bin'
         server.write_text(r'''#!/usr/bin/env bash
 set -euo pipefail
-[[ "$1" == --prepare-packs ]] || exit 2
-cp "$2" "$TRACE"
+[[ "$1" == pack && "$2" == prepare && "$4" == --site && "$5" == "$FLEXSERV_JOB_DIR/site" ]] || exit 2
+cp "$3" "$TRACE"
 [[ ${FAIL_FCS:-0} == 0 ]] || { echo 'fixture preparation failed' >&2; exit 1; }
-jq -n --slurpfile request "$2" '
+jq -n --slurpfile request "$3" '
   $request[0] as $r | {release_tag:$r.release_tag,
   packs:[range(0;($r.selections|length)) as $i | {name:("item-"+($i|tostring)+".zip"),
     path:($r.output_dir+"/item-"+($i|tostring)+".zip"),source:"local",
@@ -42,7 +42,7 @@ jq -n --slurpfile request "$2" '
                               env=env, capture_output=True, text=True)
 
     def test_defaults_and_explicit_local_paths_are_preserved(self):
-        for selection, expected in [(None, ['tapis-workflow-pack.zip', 'vllm-pack.zip']),
+        for selection, expected in [(None, ['tapis-pack.zip', 'vllm-pack.zip']),
                                     ('./local path.zip;other.zip', ['./local path.zip', 'other.zip'])]:
             with self.subTest(selection=selection), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary); server = self.prepare_fixture(root)

@@ -35,6 +35,8 @@ class Bundle(unittest.TestCase):
             self.assertEqual(a.read_bytes(),b.read_bytes())
             with zipfile.ZipFile(a) as archive:
                 names=archive.namelist()
+                self.assertEqual(archive.read('site/packs.yaml'), (ROOT/'hpc_archive/site/packs.yaml').read_bytes())
+                self.assertNotIn('site/site_config.yaml', names)
                 self.assertIn('app/run_flexserv.sh',names)
                 self.assertIn('scripts/site/osc.sh',names)
                 for name in ['bin/flexserv-gateway-arm64.bin','bin/fcs-amd64.bin','bin/fcs-arm64.bin',
@@ -191,7 +193,7 @@ class Bundle(unittest.TestCase):
         parameters=app['jobAttributes']['parameterSet']
         variables={v['key']:v['value'] for v in parameters['envVariables']}
         self.assertEqual(variables['FLEXSERV_RUNTIME_ROOT'],'HOST_EVAL($SCRATCH)/flexserv')
-        self.assertEqual(variables['PACK_TO_LOAD'],'tapis-workflow-pack.zip;vllm-pack.zip')
+        self.assertEqual(variables['PACK_TO_LOAD'],'tapis-pack.zip;vllm-pack.zip')
         self.assertEqual({v['key'] for v in parameters['envVariables']} & {'PRI_MODEL_REPO','PUB_MODEL_REPO'}, {'PRI_MODEL_REPO','PUB_MODEL_REPO'})
         self.assertEqual({v['arg'] for v in parameters['appArgs']},{'--enable-https','--trust-remote-code','--control-plane-only'})
         result=subprocess.check_output(['bash',str(ROOT/'tapis_def/1.5.0/prepare-job.sh')],
@@ -208,7 +210,7 @@ class Bundle(unittest.TestCase):
             root=Path(temporary);(root/'bin').mkdir();(root/'runtime/pack').mkdir(parents=True)
             (root/'scripts').mkdir();shutil.copyfile(ROOT/'hpc_archive/scripts/host-request.jq',root/'scripts/host-request.jq')
             (root/'runtime/pack/checksums.sha256').write_text('fixture')
-            server=root/'bin/flexserv-capability-server-amd64.bin'
+            server=root/'bin/fcs-amd64.bin'
             server.write_text('#!/usr/bin/env bash\nif [[ "$1" == --prepare-host-config ]]; then cp -- "$2" "$TRACE"; echo "{}"; else printf "%s" "$FLEXSERV_TRUST_REMOTE_CODE" > "$TRACE.env"; fi\n');server.chmod(0o700)
             private=str(root/'private space "quoted"')
             command='source "$1"; source "$2"; select_arch(){ ARCH=amd64; }; node_ipv4_addresses(){ echo 192.0.2.1; }; fcs_worker "$3" "$3/runtime/run-fixture"'

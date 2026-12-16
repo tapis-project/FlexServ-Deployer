@@ -102,7 +102,7 @@ def assemble_fixture(root, args):
     shutil.copytree(ROOT / 'hpc_archive', bundle)
     (bundle / 'bin').mkdir()
     for arch in ('amd64', 'arm64'):
-        for component, source in [('flexserv-gateway', args.gateway), ('flexserv-capability-server', args.server)]:
+        for component, source in [('flexserv-gateway', args.gateway), ('fcs', args.server)]:
             shutil.copyfile(source, bundle / f'bin/{component}-{arch}.bin')
     if len(args.pack) == 1:
         (bundle / 'pack').mkdir()

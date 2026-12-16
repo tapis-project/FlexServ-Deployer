@@ -28,7 +28,7 @@ prepare_selected_packs() (
     set -e
     local root=$FLEXSERV_JOB_DIR tag selection cache="$FLEXSERV_JOB_DIR/runtime/packs"
     tag=$(cat "$root/pack-tag.txt")
-    selection=${PACK_TO_LOAD-'tapis-workflow-pack.zip;vllm-pack.zip'}
+    selection=${PACK_TO_LOAD-'tapis-pack.zip;vllm-pack.zip'}
     no_link_path "$root" runtime && no_link_path "$root" runtime/packs || {
         echo 'Pack cache cannot be a symbolic link.' >&2; exit 1;
     }
@@ -40,7 +40,8 @@ prepare_selected_packs() (
         if (($items|length)==0 or ($items|length)>16 or any($items[]; .=="" or test("[\\r\\n]")))
         then error("Invalid PACK_TO_LOAD selection")
         else {release_tag:$tag,selections:$items,output_dir:$cache} end' > "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json"
-    "$FCS_BIN" --prepare-packs "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json" > "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json"
+    chmod 600 "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json"
+    "$FCS_BIN" pack prepare "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json" --site "$root/site" > "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json"
     jq -e --arg prefix "$cache/" --arg tag "$tag" '
         .release_tag==$tag and (.packs|type)=="array" and (.packs|length)>0 and (.packs|length)<=16 and
         all(.packs[]; (.name|type)=="string" and (.name|length)>0 and
@@ -218,8 +219,8 @@ install_flexserv() {
     # Verify the FCS executable before using it to validate external Pack ZIPs.
     verify_inventory "$FLEXSERV_JOB_DIR" "$FLEXSERV_JOB_DIR/checksums.sha256"
     GATEWAY_BIN="$FLEXSERV_JOB_DIR/bin/flexserv-gateway-$ARCH.bin"
-    FCS_BIN="$FLEXSERV_JOB_DIR/bin/flexserv-capability-server-$ARCH.bin"
-    awk -v gateway="bin/flexserv-gateway-$ARCH.bin" -v fcs="bin/flexserv-capability-server-$ARCH.bin" '
+    FCS_BIN="$FLEXSERV_JOB_DIR/bin/fcs-$ARCH.bin"
+    awk -v gateway="bin/flexserv-gateway-$ARCH.bin" -v fcs="bin/fcs-$ARCH.bin" '
         substr($0,67)==gateway {a=1} substr($0,67)==fcs {b=1} END {exit !(a && b)}' "$FLEXSERV_JOB_DIR/checksums.sha256" || {
         echo 'Bundle inventory must cover both selected executables.' >&2; return 1;
     }
@@ -230,7 +231,7 @@ install_flexserv() {
     else
         export FLEXSERV_PACK_MODE=legacy
     fi
-    "$GATEWAY_BIN" --version; "$FCS_BIN" --export-native-contracts >/dev/null
+    "$GATEWAY_BIN" --version; "$FCS_BIN" export native-contracts >/dev/null
     export GATEWAY_BIN FCS_BIN
     if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 ]]; then ensure_backend_environments; fi
 }

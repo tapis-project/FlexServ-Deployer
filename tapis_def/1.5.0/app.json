@@ -68,7 +68,7 @@
       "envVariables": [
         {
           "key": "PACK_TO_LOAD",
-          "value": "tapis-workflow-pack.zip;vllm-pack.zip",
+          "value": "tapis-pack.zip;vllm-pack.zip",
           "description": "Semicolon-separated Pack release filenames or local ZIP paths for the Capability Server.",
           "inputMode": "INCLUDE_BY_DEFAULT"
         },
