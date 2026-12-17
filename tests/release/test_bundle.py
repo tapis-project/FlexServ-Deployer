@@ -80,7 +80,8 @@ class Bundle(unittest.TestCase):
         self.assertNotIn('git tag', workflow+publisher)
         self.assertNotIn('alpha-45', workflow+publisher)
         self.assertIn('retention-days: 90', workflow)
-        self.assertIn('github.run_attempt', workflow)
+        self.assertNotIn('update-alpha-channel.sh', workflow)
+        self.assertIn('inputs.publish_release', workflow)
         self.assertIn('refs/heads/feature/1.5.0-alpha', publisher)
 
     def test_bash_syntax_and_help(self):

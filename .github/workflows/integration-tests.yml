@@ -1,0 +1,72 @@
+name: Test site installation and Tapis startup
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful Deployer build-only run at this commit
+        type: string
+        required: true
+      real_cluster:
+        description: Also run within a preallocated Slurm runner
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify manually selected run before downloading
+        if: inputs.source_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e \
+            --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .path==".github/workflows/publish-flexserv-bundle.yml" and
+              .head_repository.full_name==$repo and .head_sha==$sha and
+              .run_attempt==1 and .event=="workflow_dispatch" and .conclusion=="success"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id || github.run_id }}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml python3-cryptography
+          (cd dist && sha256sum --check --strict release-assets.sha256)
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_site_install.py'
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_release_candidate.py'
+          bash tests/release/installed-smoke.sh
+  cluster:
+    if: github.event_name == 'workflow_dispatch' && inputs.real_cluster
+    needs: linux
+    environment: slurm-qualification
+    runs-on: [self-hosted, linux, slurm]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+      - run: |
+          (cd dist && sha256sum --check --strict release-assets.sha256)
+          bash tests/release/installed-smoke.sh --cluster

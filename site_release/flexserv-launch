@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Resolve exactly once in the user's allocation. Each rank inherits the physical path.
+set -euo pipefail
+umask 077
+: "${FLEXSERV_SITE_ID:?}" "${FLEXSERV_SYSTEM_ID:?}" "${SLURM_JOB_PARTITION:?}" "${SLURM_JOB_ID:?}"
+for id in "$FLEXSERV_SYSTEM_ID" "$SLURM_JOB_PARTITION" "$FLEXSERV_SITE_ID"; do
+    [[ $id =~ ^[[:alnum:]_][[:alnum:]_.-]*$ ]] || exit 2
+done
+root=$(realpath -e "${FLEXSERV_SHARED_RESOURCE_DIR:?}/software/flexserv")
+system="$root/systems/$FLEXSERV_SYSTEM_ID"
+part="$system/$SLURM_JOB_PARTITION"
+version=${FLEXSERV_VERSION:-}
+if [[ ${1:-} == --version ]]; then version=${2:?Missing version}; shift 2; fi
+selection="$part/current"
+if [[ -n $version ]]; then
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)[0-9]+)?$ ]] || exit 2
+    selection="$part/versions/$version"
+fi
+home=$(realpath -e "$selection") || { echo "No installation for $selection" >&2; exit 1; }
+[[ $home == "$root/installations/"* && $(dirname "$(dirname "$home")") == "$root/installations" ]] || exit 1
+actual=$(basename "$(dirname "$home")")
+[[ -z $version || $actual == "$version" ]] || exit 1
+arch="linux_$(uname -m)"
+jq -e --arg arch "$arch" --arg version "$actual" --arg build "$(basename "$home")" '
+  .software_id=="flexserv" and .installation_type=="native" and .platform.sys_arch==$arch and
+  .version==$version and .build_id==$build' "$home/installation.yaml" >/dev/null || {
+    echo "Incompatible installation $home for $arch" >&2; exit 1;
+}
+export FLEXSERV_HOME=$home
+FLEXSERV_SITE_CONFIG_FILE=$(realpath -e "$system/catalog")
+FLEXSERV_FCS_SITE_DIR=$(realpath -e "$system/site")
+export FLEXSERV_SITE_CONFIG_FILE FLEXSERV_FCS_SITE_DIR
+export GATEWAY_WORKBENCH_DIR="$home/workbench" ALL_SMI_AMD_PLUGIN="$home/bin/liball_smi_amd.so"
+export FLEXSERV_PREPARE_BACKENDS=${FLEXSERV_PREPARE_BACKENDS:-0}
+export FLEXSERV_PACK_MODE=multi
+# Working directory must be shared across the user's allocated nodes.
+job=$(mktemp -d "$PWD/flexserv-job.XXXXXXXX")
+for item in app scripts site pack-tag.txt; do ln -s "$home/$item" "$job/$item"; done
+export FLEXSERV_JOB_DIR=$job
+cd "$job"
+exec bash "$job/app/run_flexserv.sh" "$@"

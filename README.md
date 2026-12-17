@@ -1,15 +1,8 @@
 # FlexServ Deployer
 
-The 1.5 Alpha native deployment entry is the published `Tapis-FlexServ.zip`.
-It contains Gateway/FCS for Linux x86_64 and aarch64, the selected Pack release
-tag, and simple Slurm scripts. The FCS downloads and validates selected Packs
-once per job on its head node. Start at [Alpha deployment](docs/ALPHA_DEPLOYMENT.md) or
-[interactive Slurm](interactive-slurm/README.md). The existing Rust Tapis client
-library below is separate from the job launcher.
-
-[Independent component releases](docs/COMPONENT_RELEASES.md) describes the current
-publication flow: Deployer downloads Gateway/FCS binaries and the two published
-Packs from tapis-project repositories and assembles the ZIP without recompiling.
+See [Release and install FlexServ](docs/COMPONENT_RELEASES.md) for the 2.x
+offline installer and the separate script-only Tapis ZIP. The older
+[1.5 Alpha deployment](docs/ALPHA_DEPLOYMENT.md) uses its existing channel.
 
 ## FlexServ Deployer
 

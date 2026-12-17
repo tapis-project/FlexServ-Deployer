@@ -33,6 +33,11 @@ fcs_worker() {
     FCS_BIN="$FLEXSERV_JOB_DIR/bin/fcs-$ARCH.bin"
     [[ "$rank" =~ ^[0-9]+$ ]] || return 1
     export ALL_SMI_AMD_PLUGIN="$FLEXSERV_JOB_DIR/bin/liball_smi_amd-$ARCH.so"
+    if [[ -n ${FLEXSERV_HOME:-} ]]; then
+        FCS_BIN="$FLEXSERV_HOME/bin/fcs"
+        export ALL_SMI_AMD_PLUGIN="$FLEXSERV_HOME/bin/liball_smi_amd.so"
+        jq -e --arg arch "linux_$(uname -m)" '.platform.sys_arch==$arch' "$FLEXSERV_HOME/installation.yaml" >/dev/null || return 1
+    fi
     local site=${FLEXSERV_JOB_SITE:?Missing runtime site} tls port path packs
     local args=(serve)
     tls=$(jq -er .tls_dir "$runtime/job-launch.json") || return

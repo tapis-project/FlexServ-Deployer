@@ -3,7 +3,9 @@
 set -euo pipefail
 umask 077
 # Resolve an administrator's directory alias before Rust anchors private job files.
-export FLEXSERV_JOB_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${FLEXSERV_HOME:-} ]]; then
+    export FLEXSERV_JOB_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+fi
 if [[ ${1:-} == --help ]]; then
     echo 'Usage: run_flexserv.sh [--enable-https] [--trust-remote-code] [--control-plane-only]'
     echo 'Runs Gateway on the first Slurm node and one FCS on every allocated node.'
@@ -12,6 +14,7 @@ if [[ ${1:-} == --help ]]; then
     exit 0
 fi
 source "$FLEXSERV_JOB_DIR/scripts/install.sh"
+if [[ -n ${FLEXSERV_HOME:-} ]]; then source "$FLEXSERV_JOB_DIR/scripts/start-installed.sh"; fi
 source "$FLEXSERV_JOB_DIR/scripts/launch-flexserv.sh"
 if [[ ${1:-} == --fcs-worker ]]; then
     fcs_worker "$FLEXSERV_JOB_DIR" "${2:?Missing runtime directory}"

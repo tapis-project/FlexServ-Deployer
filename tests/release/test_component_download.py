@@ -19,8 +19,10 @@ class ComponentDownload(unittest.TestCase):
         self.assertNotIn('cargo ', workflow)
         self.assertNotIn('rustup', workflow)
         self.assertNotIn('source-ref', workflow)
-        self.assertIn('download_component_releases.py', workflow)
-        self.assertIn('prepare_release_inputs.py', workflow)
+        self.assertIn('scripts/site_bundle.py build', workflow)
+        assembly = (ROOT / "scripts/site_bundle.py").read_text()
+        self.assertIn("from download_component_releases import", assembly)
+        self.assertIn('resolve(component, "v" + version)', assembly)
         self.assertEqual(download.COMPONENTS, {
             'gateway': ('tapis-project/FlexServ', 'feature/vscode_ui'),
             'fcs': ('tapis-project/FlexServ-FCS', 'feature/vscode_ui'),

@@ -1,27 +1,39 @@
-name: Assemble Tapis FlexServ from Component Releases
+name: Release site installation and Tapis bundles
 on:
-  push:
-    branches: [feature/vscode_ui]
   workflow_dispatch:
     inputs:
-      gateway_tag:
-        default: gateway-2.0.0-alpha1
-        description: Gateway release tag (empty selects latest on feature/vscode_ui)
-        type: string
-      fcs_tag:
-        default: fcs-2.0.0-alpha1
-        description: FCS release tag (empty selects latest on feature/vscode_ui)
-        type: string
-      pack_tag:
-        default: pack-v2.0.0-alpha1
-        description: Required FCS Pack release tag on feature/vscode_ui (v2 packs)
-        type: string
+      version:
+        description: Synchronized version (2.0.0 or 2.0.0-alpha2)
         required: true
+        type: string
       publish_release:
-        default: false
+        description: Publish an immutable GitHub release
         type: boolean
+        default: false
+      source_run_id:
+        description: Successful build-only run at this commit (blank to build fresh)
+        type: string
+
+      skip_integration_tests:
+        description: Skip integration tests for this release
+        type: boolean
+        default: false
+      skip_reason:
+        description: Required to skip tests on a stable release
+        type: string
+
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+  SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+  PUBLISH: ${{ inputs.publish_release }}
+  SKIP: ${{ inputs.skip_integration_tests }}
+  REASON: ${{ inputs.skip_reason }}
 jobs:
   validate:
     runs-on: ubuntu-24.04
@@ -29,80 +41,83 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check packaging and release fixtures
-        run: |
-          for file in hpc_archive/app/*.sh hpc_archive/scripts/*.sh hpc_archive/scripts/site/*.sh scripts/update-alpha-channel.sh; do bash -n "$file"; done
-          python3 -m unittest discover -s tests/release
-      - name: Verify read access to component releases
+      - run: python3 scripts/release_candidate.py validate
         env:
-          GH_TOKEN: ${{ secrets.FLEXSERV_SOURCE_TOKEN || secrets.FCS_ARTIFACT_READ_TOKEN || github.token }}
-        run: |
-          for repo in tapis-project/FlexServ tapis-project/FlexServ-FCS tapis-project/FlexServ-FCS-Pack; do
-            gh api "repos/$repo/releases?per_page=5" --jq '[.[]|{tag:.tag_name,draft,assets:(.assets|length)}]'
-            # Optional build metadata helps diagnose a component not yet published.
-            gh api "repos/$repo/actions/runs?per_page=10" --jq '[.workflow_runs[]|{id,name,ref:.head_branch,status,conclusion}]' || echo 'Build metadata unavailable; release integrity checks remain mandatory.'
-          done
-  bundle:
+          GH_TOKEN: ${{ github.token }}
+  build:
     needs: validate
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.source_run_id == ''
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: flexserv-bundle-publication
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Resolve and download published component assets
+      - run: sudo apt-get update && sudo apt-get install -y python3-yaml python3-cryptography
+      - run: /usr/bin/python3 scripts/site_bundle.py build
         env:
-          GH_TOKEN: ${{ secrets.FLEXSERV_SOURCE_TOKEN || secrets.FCS_ARTIFACT_READ_TOKEN || github.token }}
-          GATEWAY_TAG: ${{ inputs.gateway_tag }}
-          FCS_TAG: ${{ inputs.fcs_tag }}
-          PACK_TAG: ${{ inputs.pack_tag }}
-        run: |
-          test -n "$PACK_TAG" || { echo 'Pack release tag is required.' >&2; exit 1; }
-          python3 scripts/download_component_releases.py --gateway-tag "$GATEWAY_TAG" --fcs-tag "$FCS_TAG" --pack-tag "$PACK_TAG" --output downloaded
-          python3 scripts/prepare_release_inputs.py --downloads downloaded --output dist
-      - name: Validate standalone and combined Packs using the released FCS
-        run: |
-          fcs=dist/binaries/fcs-amd64.bin
-          chmod u+x "$fcs"
-          mapfile -t packs < <(jq -r '.pack.packs|keys[]' dist/revisions.json)
-          site="$RUNNER_TEMP/qualification-site"
-          cp -R tests/release/qualification-site "$site"
-          cp hpc_archive/site/packs.yaml "$site/"
-          test "${#packs[@]}" -eq 7
-          for name in "${packs[@]}"; do
-            "$fcs" pack lint --site "$site" "downloaded/pack/$name" > "dist/$name-check.json"
-          done
-          "$fcs" pack lint --site "$site" "${packs[@]/#/downloaded/pack/}" > dist/combined-pack-check.json
-          jq -e '(.packs | length) == 7 and ([.packs[].id] | unique | length) == 7 and
-            all(.packs[]; .trust == "site-approved-signature")' dist/combined-pack-check.json
-          jq -e --slurpfile report dist/combined-pack-check.json '
-            [.pack.packs[] | {id,version}] | sort_by(.id) ==
-            ([$report[0].packs[] | {id,version}] | sort_by(.id))' dist/revisions.json
-      - name: Assemble complete Tapis ZIP without compiling components
-        env:
-          PACK_TAG: ${{ inputs.pack_tag }}
-        run: |
-          python3 scripts/assemble_bundle.py --source hpc_archive --binaries dist/binaries --workbench dist/workbench/flexserv-workbench.tar.gz --pack-tag "$PACK_TAG" --revisions dist/revisions.json --output dist/Tapis-FlexServ.zip
-          unzip -t dist/Tapis-FlexServ.zip
-      - name: Smoke test signed Slurm registration from the ZIP
-        timeout-minutes: 3
-        run: bash tests/release/slurm-smoke.sh
+          GH_TOKEN: ${{ secrets.FLEXSERV_SOURCE_TOKEN }}
       - uses: actions/upload-artifact@v4
         with:
-          name: Tapis-FlexServ-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 90
-          path: |
-            dist/Tapis-FlexServ.zip*
-            dist/*-check.json
+          name: parts-site
+          path: dist/*.zip
           if-no-files-found: error
-      - name: Refresh existing Alpha 44 download URL
-        if: github.ref == 'refs/heads/feature/1.5.0-alpha' && inputs.publish_release
+  candidate:
+    needs: [validate, build]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      (inputs.source_run_id != '' || (needs.build.result == 'success'))
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: inputs.source_run_id == ''
+        with:
+          pattern: parts-*
+          merge-multiple: true
+          path: dist
+      - if: inputs.source_run_id == ''
+        run: python3 scripts/release_candidate.py seal
+      - uses: actions/download-artifact@v4
+        if: inputs.source_run_id != ''
+        with:
+          name: candidate
+          path: dist
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - run: python3 scripts/release_candidate.py verify
+      - run: sudo apt-get update && sudo apt-get install -y python3-yaml python3-cryptography
+      - run: /usr/bin/python3 scripts/site_bundle.py verify
+        env:
+          GH_TOKEN: ${{ secrets.FLEXSERV_SOURCE_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate
+          path: dist/*
+          retention-days: 90
+          if-no-files-found: error
+  integration:
+    needs: candidate
+    if: inputs.publish_release && !contains(inputs.version, '-') && !inputs.skip_integration_tests
+    uses: ./.github/workflows/integration-tests.yml
+  publish:
+    needs: [candidate, integration]
+    if: >-
+      !cancelled() && inputs.publish_release && needs.candidate.result == 'success'
+      && (contains(inputs.version, '-') || inputs.skip_integration_tests || needs.integration.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+          path: dist
+      - run: python3 scripts/release_candidate.py publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/update-alpha-channel.sh dist

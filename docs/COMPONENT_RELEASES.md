@@ -1,48 +1,98 @@
-# Tapis bundle for feature/vscode_ui
+# Release and install FlexServ 2
 
-Dispatch `publish-flexserv-bundle.yml` on `feature/vscode_ui`. The defaults select
-`gateway-2.0.0-alpha1`, `fcs-2.0.0-alpha1` and `pack-v2.0.0-alpha1` from the
-three tapis-project repositories. Push runs validate the branch. Manual runs
-upload the ZIP, checksum and lint reports for 90 days without updating Alpha 44.
+## Build and publish
 
-The downloader checks release ancestry, GitHub asset digests and the full
-release inventories. BUILD.json records the component commits and asset hashes.
-The ZIP includes both Linux architectures, AMD companions and the Workbench.
-Jobs fetch the selected archives from the tag in pack-tag.txt at startup.
+Publish the Gateway, FCS and official packs first in the tapis-project repositories.
+In Actions choose **Release site installation and Tapis bundles**, select
+`feature/vscode_ui`, and enter the same bare version, for example `2.0.0-alpha2`.
+The workflow reads the exact corresponding `v2.0.0-alpha2` releases with the
+read-only `FLEXSERV_SOURCE_TOKEN`. It checks branch ancestry, asset sizes,
+GitHub digests, release inventories, versions, binary architectures, UI and
+signed pack permissions. The payload's `BUILD.json` records all four commits.
 
-The bundled site/packs.yaml pins the TACC Ed25519 public key and the exact
-pack.yaml hashes of the seven signed archives. Review these pins and permission
-ceilings when updating the Pack release. CI runs the released amd64 FCS against
-each archive and all seven together. The resource and connection fixtures under
-tests/release/qualification-site come from FlexServ-FCS-Pack at ff02a9f.
-They are used for offline checks only.
+The default run produces a downloadable `candidate` containing two ZIPs,
+`release.json` and `release-assets.sha256`. Check `publish_release` to create
+the immutable tag. Supply a successful first-attempt build-only run ID from
+the same workflow, version and commit to promote its exact files, or leave
+`source_run_id` empty for a fresh build. Dispatch a new run for retries.
+Published corrections require a new synchronized version. The 1.5 channel
+is unchanged. The older local assembly script targets the legacy asset format.
 
-## Runtime setup
+Stable publication tests both ZIPs together on native GitHub Linux amd64 and
+arm64 runners with simulated Slurm. A stable override requires both
+`skip_integration_tests` and a nonblank `skip_reason`. Release notes record
+the requester and reason. Integrity verification always runs. Prereleases
+can publish without integration tests.
 
-Use the same absolute paths on every node. Set `FLEXSERV_SITE_CONFIG_FILE`
-to the cluster catalog. Alpha1 supports schema 4 and 5 with two resource
-roots and partitions per system. The catalog at FlexServ-Site-Configs
-commit `a2adc74` uses this layout. Set `FLEXSERV_SITE_ID` and
-`FLEXSERV_SYSTEM_ID` to exact catalog keys. Slurm selects the partition.
-An optional `FLEXSERV_SITE_CONFIG_SHA256` pins the file. Both binaries
-must agree on the resolved configuration. The public model pool must exist
-and the user root must be private and owned by the job account.
+The separate integration workflow accepts a candidate run ID. Only select
+`real_cluster` for a trusted Linux runner labelled `slurm` in an existing
+allocation with shared RUNNER_TEMP, the matching release installed, and
+site variables set. Protect the `slurm-qualification` environment with site
+reviewers before registering that runner. This optional test starts real
+services and uses the existing allocation. It never gates publication.
 
-Set `FLEXSERV_FCS_SITE_DIR` to the host policy directory, defaulting to the
-extracted `site/`. Supply FCS resource sets in `site_config.yaml` and
-connections in `connections.yaml`. These are separate from the cluster
-catalog. Provide `policy.yaml` for the permitted agent roles and
-`resources.yaml` for site resources as needed. If the site supplies resources.yaml, its resources take precedence.
-Otherwise backend preparation generates rank-specific deployment resources
-using a loopback health endpoint and the preinstalled, read-only site vLLM
-environment. The site's programs must include python and uv mapped to the
-catalog venv interpreter and the user's uv executable. Supply matching
-deployment_health connection rules and workflow policy for deployment calls. The verified bundle supplies `packs.yaml`.
-The default PACK_TO_LOAD is `tapis-pack.zip;vllm-pack.zip`.
+## Offline installation
 
-Ranks listen on `FLEXSERV_FCS_PORT` (default 18200). Gateway registration
-uses `FLEXSERV_FAE_HOST` (default first allocated node) on a dynamic port.
-Allow these internal connections across allocated nodes. The workflow runs
-the released binaries with a single simulated Slurm rank and checks
-registration and TLS cleanup. Test multi-node network access and GPU
-provisioning on the target cluster.
+Use Linux, Python 3.9 or later with PyYAML and cryptography, Bash, unzip,
+jq and GNU core utilities. Verify the downloaded files against the release
+checksums before extraction. Keep the v5 site catalog and FCS configuration
+in stable administrator-managed locations on shared storage. The FCS site
+directory must contain `site_config.yaml`, `connections.yaml` and `packs.yaml`.
+Keep optional `resources.yaml` and `policy.yaml` there as well.
+
+On initial setup, review the publisher key, allowed pack identities and
+permission ceilings in `examples/packs.yaml` against the site's trust policy.
+Place the approved copy in the FCS directory. Each build gets fresh inventory
+digests and numeric pack versions. Changes to publisher, identity or grants
+require explicit site review. Never replace the site directory on upgrade.
+
+```bash
+sha256sum --check release-assets.sha256
+unzip FlexServ-install.zip -d installer
+cd installer
+site=(--site-config /shared/config/catalog.yaml --site TACC --system Vista
+      --fcs-site /shared/config/fcs --partitions gh,gh-dev)
+python3 install.py "${site[@]}"
+```
+
+The installer reads the shared root and architecture from the catalog. It
+does not call Slurm, execute target binaries or require compute time. All
+named partitions must validate before any selection changes. The first
+successful install becomes the default per partition. New versions are
+selectable immediately. A same-version reinstall stages a fresh build ID
+printed by the installer. Keep old directories while jobs are using them.
+
+```bash
+# Set the default or roll back to a previous installed version.
+python3 install.py "${site[@]}" --activate 2.0.0
+# Select an approved replacement build for an already installed version.
+python3 install.py "${site[@]}" --activate 2.0.0 --build-id "$BUILD_ID"
+```
+
+A replacement of the active version also updates the default. For another
+version, add `--make-default` to switch the default too. Select only partitions
+compatible with the given build ID. Each selection link is atomically replaced.
+An interrupted machine or storage failure may require reviewing links across
+partitions before retrying.
+
+## Tapis jobs
+
+Configure `FLEXSERV_SHARED_RESOURCE_DIR`, `FLEXSERV_SITE_ID` and
+`FLEXSERV_SYSTEM_ID` in the execution system or a site environment module.
+Unzip `Tapis-FlexServ.zip` into a private job working directory shared by
+all ranks. Point the Tapis app at `app/run_flexserv.sh` inside its existing
+Slurm allocation. The ZIP contains just that script. The 1.5 app definition
+is separate.
+
+```bash
+bash app/run_flexserv.sh
+# Or select a version explicitly
+bash app/run_flexserv.sh --version 2.0.0
+```
+
+Alternatively set `FLEXSERV_VERSION`. CLI selection takes precedence. No build
+ID is accepted from jobs. The launcher resolves one installed directory as
+`FLEXSERV_HOME` and all ranks inherit it. The Gateway and FCS load the same
+runtime catalog. Keep a shared models directory and provision required backend
+environments before launch. All approved packs load from local ZIPs. Credentials,
+logs and temporary files stay in a private job directory.
