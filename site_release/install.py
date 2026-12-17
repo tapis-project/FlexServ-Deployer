@@ -63,7 +63,7 @@ def checked_files(z):
     return set(names)
 
 
-def verify_packs(folder, policy, version, ui=None):
+def verify_packs(folder, policy, version):
     approvals = yaml.safe_load(policy.read_bytes())
     pins = {p["id"]: p for p in approvals["packs"]}
     require(len(pins) == len(approvals["packs"]), "Duplicate pack approval")
@@ -119,24 +119,36 @@ def verify_packs(folder, policy, version, ui=None):
                     == {k: v for k, v in doc["ui"].items() if k != "scan.json"},
                     "Missing or stale UI review",
                 )
-                if ui:
-                    package = json.loads(z.read("extension/package.json"))
-                    dest = (
-                        ui
-                        / "extensions"
-                        / name(package["publisher"] + "." + package["name"])
-                    )
-                    dest.mkdir()
-                    for rel in doc["ui"]:
-                        require(
-                            not Path(rel).is_absolute() and ".." not in Path(rel).parts,
-                            "Unsafe UI path",
-                        )
-                        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-                        (dest / rel).write_bytes(z.read("extension/" + rel))
             require(entries == expected, f"Unsigned or missing entries in {path.name}")
     require(seen and seen == set(pins), "Official pack inventory mismatch")
     return approvals
+
+
+def verify_ui(z, version):
+    checked_files(z)
+    revision = z.read("UI_COMMIT").decode().strip()
+    require(re.fullmatch("[0-9a-f]{40}", revision), "Invalid UI revision")
+    require(z.read("VERSION").decode().strip() == version, "Wrong UI version")
+    page = z.read("index.html")
+    require(
+        b'"gateway":true' in page and f'data-version="{version}"'.encode() in page,
+        "Expected connected Gateway UI",
+    )
+    for asset in (
+        "gateway-host.js",
+        "gateway-components.js",
+        "gateway-frame.js",
+        "gateway-layers.css",
+    ):
+        require(z.getinfo(asset).file_size, f"Empty UI asset {asset}")
+    require(
+        any(
+            re.fullmatch(r"nsh[.].+[.]wasm", n) and z.getinfo(n).file_size
+            for n in z.namelist()
+        ),
+        "Missing Native Shell runtime",
+    )
+    return revision
 
 
 def check_elf(path, machine):
@@ -166,25 +178,14 @@ def materialize(home, platform, version, policy):
         (home / folder).chmod(0o755)
         for path in (home / folder).rglob("*"):
             path.chmod(0o755 if path.is_dir() or path.suffix == ".sh" else 0o644)
-    ui = home / "workbench"
     with ZipFile(HERE / "flexserv-ui.zip") as z:
-        checked_files(z)
-        require(z.read("VERSION").decode().strip() == version, "Wrong UI version")
-        z.extractall(ui)
-    require((ui / "index.html").is_file(), "Incomplete UI")
-    approvals = verify_packs(home / "packs", policy, version, ui)
-    extensions = ui / "extensions"
-    (extensions / "index.json").write_text(
-        json.dumps(
-            {
-                "extensions": sorted(
-                    p.name
-                    for p in extensions.iterdir()
-                    if (p / "package.json").is_file()
-                )
-            }
+        revision = verify_ui(z, version)
+        require(
+            revision == json.loads((HERE / "BUILD.json").read_bytes())["ui_commit"],
+            "Unexpected UI revision",
         )
-    )
+        z.extractall(home / "ui")
+    approvals = verify_packs(home / "packs", policy, version)
     (home / "site").mkdir()
     (home / "site/packs.yaml").write_text(yaml.safe_dump(approvals))
     (home / "pack-tag.txt").write_text("v" + version + "\n")

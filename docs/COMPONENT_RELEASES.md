@@ -8,7 +8,12 @@ In Actions choose **Release site installation and Tapis bundles**, select
 The workflow reads the exact corresponding `v2.0.0-alpha2` releases with the
 read-only `FLEXSERV_SOURCE_TOKEN`. It checks branch ancestry, asset sizes,
 GitHub digests, release inventories, versions, binary architectures, UI and
-signed pack permissions. The payload's `BUILD.json` records all four commits.
+signed pack permissions. The payload's `BUILD.json` records the four release commits and
+the FlexServ-UI revision. Gateway serves the connected UI from the installed
+`ui/` directory at `/`. Signed pack contents stay in their archives.
+
+Select `run_integration_tests` to test a build-only or prerelease candidate
+on both architectures using simulated Slurm.
 
 The default run produces a downloadable `candidate` containing two ZIPs,
 `release.json` and `release-assets.sha256`. Check `publish_release` to create

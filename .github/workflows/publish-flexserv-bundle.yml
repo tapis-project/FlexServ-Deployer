@@ -14,6 +14,10 @@ on:
         description: Successful build-only run at this commit (blank to build fresh)
         type: string
 
+      run_integration_tests:
+        description: Test both bundles on Linux even for build-only or prerelease runs
+        type: boolean
+        default: false
       skip_integration_tests:
         description: Skip integration tests for this release
         type: boolean
@@ -99,13 +103,13 @@ jobs:
           if-no-files-found: error
   integration:
     needs: candidate
-    if: inputs.publish_release && !contains(inputs.version, '-') && !inputs.skip_integration_tests
+    if: (inputs.run_integration_tests || (inputs.publish_release && !contains(inputs.version, '-'))) && !inputs.skip_integration_tests
     uses: ./.github/workflows/integration-tests.yml
   publish:
     needs: [candidate, integration]
     if: >-
       !cancelled() && inputs.publish_release && needs.candidate.result == 'success'
-      && (contains(inputs.version, '-') || inputs.skip_integration_tests || needs.integration.result == 'success')
+      && (needs.integration.result == 'success' || (needs.integration.result == 'skipped' && (contains(inputs.version, '-') || inputs.skip_integration_tests)))
     runs-on: ubuntu-24.04
     permissions:
       actions: read

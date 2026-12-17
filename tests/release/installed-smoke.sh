@@ -45,7 +45,7 @@ SRUN
     chmod 700 "$scratch/scontrol" "$scratch/srun"
     export PATH="$scratch:$PATH"
     active="$scratch/shared/software/flexserv/systems/CPU/normal/current"
-    jq -e '.extensions|length>0' "$active/workbench/extensions/index.json"
+    test -s "$active/ui/index.html"
     (cd "$active" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$scratch/before"
 fi
 export GATEWAY_BIND_HOST=127.0.0.1 LOCAL_PORT=18201 STARTUP_TIMEOUT_SECONDS=60
@@ -66,6 +66,15 @@ for mode in default explicit; do
     done
     test -s flexserv-job.*/flexserv_access_info.txt
     jq -e '.packs|length==7' flexserv-job.*/runtime/packs.json
+    base="http://127.0.0.1:$LOCAL_PORT"
+    curl -fsS -H 'Accept: text/html' "$base/" -o page.html
+    grep -Fq '"gateway":true' page.html
+    for asset in "$active/ui/"{gateway-host.js,gateway-components.js,gateway-frame.js,gateway-layers.css,nsh.*.wasm}; do
+        curl -fsS "$base/${asset##*/}" | cmp "$asset" -
+    done
+    for path in workbench workbench/; do
+        [[ $(curl -sS -o /dev/null -w '%{http_code}' "$base/$path") == 404 ]]
+    done
     kill -TERM "$pid"
     wait "$pid" || [[ $? == 143 ]]
     trap - EXIT

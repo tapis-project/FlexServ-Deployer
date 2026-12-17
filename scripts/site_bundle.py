@@ -10,7 +10,7 @@ import zipfile
 from download_component_releases import COMPONENTS, download, resolve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site_release"))
-from install import ARCH, check_elf, digest, require, verify_packs
+from install import ARCH, check_elf, digest, require, verify_packs, verify_ui
 
 
 def collect(work, version, commit):
@@ -40,11 +40,7 @@ def collect(work, version, commit):
             files["bin/" + filename] = path
     files["flexserv-ui.zip"] = work / "gateway/flexserv-ui.zip"
     with zipfile.ZipFile(files["flexserv-ui.zip"]) as z:
-        require(
-            z.read("VERSION").decode().strip() == version
-            and "index.html" in z.namelist(),
-            "Wrong workbench",
-        )
+        build["ui_commit"] = verify_ui(z, version)
     policy = Path("hpc_archive/site/packs.yaml")
     files["examples/packs.yaml"] = policy
     packs = work / "pack"

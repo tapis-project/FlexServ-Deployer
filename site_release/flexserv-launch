@@ -30,7 +30,7 @@ export FLEXSERV_HOME=$home
 FLEXSERV_SITE_CONFIG_FILE=$(realpath -e "$system/catalog")
 FLEXSERV_FCS_SITE_DIR=$(realpath -e "$system/site")
 export FLEXSERV_SITE_CONFIG_FILE FLEXSERV_FCS_SITE_DIR
-export GATEWAY_WORKBENCH_DIR="$home/workbench" ALL_SMI_AMD_PLUGIN="$home/bin/liball_smi_amd.so"
+export GATEWAY_UI_DIR="$home/ui" ALL_SMI_AMD_PLUGIN="$home/bin/liball_smi_amd.so"
 export FLEXSERV_PREPARE_BACKENDS=${FLEXSERV_PREPARE_BACKENDS:-0}
 export FLEXSERV_PACK_MODE=multi
 # Working directory must be shared across the user's allocated nodes.

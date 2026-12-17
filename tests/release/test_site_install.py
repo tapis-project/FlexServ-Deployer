@@ -91,11 +91,19 @@ class Site(unittest.TestCase):
 
     def release(self, v, required="read"):
         r = self.root
-        (r / "BUILD.json").write_text(json.dumps(dict(version=v)))
+        (r / "BUILD.json").write_text(json.dumps(dict(version=v, ui_commit="a" * 40)))
         with ZipFile(r / "flexserv-ui.zip", "w") as z:
             z.writestr("VERSION", v)
-            z.writestr("index.html", "ok")
-            z.writestr("extensions/index.json", "{}")
+            z.writestr("UI_COMMIT", "a" * 40)
+            z.writestr("index.html", f'data-version="{v}" "gateway":true')
+            for asset in (
+                "gateway-host.js",
+                "gateway-components.js",
+                "gateway-frame.js",
+                "gateway-layers.css",
+                "nsh.test.wasm",
+            ):
+                z.writestr(asset, "test")
         with ZipFile(r / "packs/test.zip", "w") as z:
             data = yaml.safe_dump(
                 dict(runtime=dict(requires=dict(host=required)))
