@@ -38,6 +38,7 @@ def assemble(source, binaries, workbench, pack_tag, output, revisions):
         raise ValueError('Invalid Pack release tag')
     if revisions.get('pack', {}).get('tag') != pack_tag:
         raise ValueError('Pack tag does not match resolved release')
+    files['site/packs.yaml'] = (source / 'site/packs.yaml').read_bytes()
     files['pack-tag.txt']=(pack_tag+'\n').encode()
     files['workbench/'+workbench.name]=workbench.read_bytes()
     if hashlib.sha256(files['workbench/'+workbench.name]).hexdigest()!=revisions.get('gateway',{}).get('workbench_sha256'):

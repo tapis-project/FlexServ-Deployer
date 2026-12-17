@@ -4,6 +4,5 @@
  work_dir:($output+"/work"),uv:$uv,python:($venv+"/bin/python"),hardware_env:$hardware,
  backend:$backend,gpu_devices:($devices|split(",")|map(select(length>0))),
  bind:$bind,advertise_host:$host,ports:[$start,$end]}
-+ if $packs==null then {pack:$pack,approved_checksums:$digest}
-  else {packs:($packs|map({pack:.path,approved_checksums:.checksums_sha256}))} end
++ {packs:($packs|map({pack:.path,approved_checksums:.checksums_sha256}))}
 + if $credential then {gateway_credential_binding:"vllm-key"} else {} end

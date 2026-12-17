@@ -39,6 +39,10 @@ queues, and your allocation. Generate a job request without submitting it:
 export TAPIS_EXEC_SYSTEM_ID=your-existing-system-id
 export TAPIS_LOGICAL_QUEUE=your-logical-queue
 export TAPIS_ALLOCATION=your-allocation
+# Example only. Use the exact IDs and paths on your cluster.
+export FLEXSERV_SITE_ID=TACC FLEXSERV_SYSTEM_ID=DGX
+export FLEXSERV_SITE_CONFIG_FILE=/shared/flexserv/site-config/site_config.yaml
+export FLEXSERV_FCS_SITE_DIR=/shared/flexserv/fcs-site
 bash prepare-job.sh > job.json
 ```
 
@@ -48,10 +52,14 @@ backend environments. The application itself has no forced control-plane-only
 argument. This mode also skips the local vLLM host-policy generation, so use normal
 startup when ready to invoke local deployment tools. Normal startup prepares the
 environment but still does not download a model or launch vLLM automatically.
-Override `PRI_MODEL_REPO` and `PUB_MODEL_REPO` before generating the job
-when the App defaults do not match your filesystem.
+The alpha1 launcher reads the shared site catalog at startup. The site and
+system IDs are case sensitive. Slurm supplies the partition. Gateway and FCS
+must resolve the same paths. Optionally set `FLEXSERV_SITE_CONFIG_SHA256` to
+pin catalog bytes. See [runtime setup](../../docs/COMPONENT_RELEASES.md).
+The registered Alpha 44 URL is unchanged. Testing this branch requires
+staging the new workflow ZIP separately.
 
-`PACK_TO_LOAD` defaults to `tapis-workflow-pack.zip;vllm-pack.zip`. Each
+`PACK_TO_LOAD` defaults to `tapis-pack.zip;vllm-pack.zip`. Each
 filename selects an asset from the bundle's `pack-tag.txt`; absolute or `./`
 paths select local ZIPs instead. Export a quoted semicolon-separated value before
 `prepare-job.sh` to include a job override. Updating an existing Tapis App to add
@@ -76,7 +84,6 @@ the external protocol. A missing/invalid internal identity prevents readiness.
 `TAPIS_TRUST_REMOTE_CODE=1` only adds an argument that exports
 `FLEXSERV_TRUST_REMOTE_CODE=true`; no backend behavior changes in this release.
 
-The private `flexserv_access_info.txt`, logs and reports remain under the job
-working/output directory for archive and inspection. Stop/cancel the test job
-through Tapis or Slurm and verify that Gateway, FCS and their owned processes exit.
-Actual tenant registration and HPC startup/shutdown remain operator checks.
+The access file and launcher logs stay in the job directory. Gateway logs
+and reports are under the selected user root in `runs/<run>/logs` and
+`artifacts/<run>/reports`. Stop the job through Tapis or Slurm.

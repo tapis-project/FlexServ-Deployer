@@ -98,6 +98,21 @@ class ComponentInputs(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     inputs.read_pack(root / name)
 
+    def test_runtime_site_configuration_requires_consistent_sidecar_absence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = downloads(root, 'valid')
+            pins = list(source.glob('*/*-site-config-commit.txt'))
+            pins.pop().unlink()
+            with self.assertRaisesRegex(ValueError, 'different site configurations'):
+                inputs.prepare(source, root / 'mixed', 'f' * 40)
+            for pin in pins:
+                pin.unlink()
+            inputs.prepare(source, root / 'dist', 'f' * 40)
+            result = json.loads((root / 'dist/revisions.json').read_text())
+            for name in ('gateway', 'fcs'):
+                self.assertNotIn('site_config_commit', result[name])
+
     def test_release_provenance_and_cross_architecture_identity(self):
         for case in ('valid', 'source', 'package_source', 'version', 'abi', 'site', 'link', 'workbench',
                      'pack_source', 'unlisted', 'old_pack'):

@@ -5,12 +5,15 @@ on:
   workflow_dispatch:
     inputs:
       gateway_tag:
+        default: gateway-2.0.0-alpha1
         description: Gateway release tag (empty selects latest on feature/vscode_ui)
         type: string
       fcs_tag:
+        default: fcs-2.0.0-alpha1
         description: FCS release tag (empty selects latest on feature/vscode_ui)
         type: string
       pack_tag:
+        default: pack-v2.0.0-alpha1
         description: Required FCS Pack release tag on feature/vscode_ui (v2 packs)
         type: string
         required: true
@@ -68,16 +71,28 @@ jobs:
           fcs=dist/binaries/fcs-amd64.bin
           chmod u+x "$fcs"
           mapfile -t packs < <(jq -r '.pack.packs|keys[]' dist/revisions.json)
+          site="$RUNNER_TEMP/qualification-site"
+          cp -R tests/release/qualification-site "$site"
+          cp hpc_archive/site/packs.yaml "$site/"
+          test "${#packs[@]}" -eq 7
           for name in "${packs[@]}"; do
-            "$fcs" pack lint --allow-unsigned "downloaded/pack/$name" > "dist/$name-check.json"
+            "$fcs" pack lint --site "$site" "downloaded/pack/$name" > "dist/$name-check.json"
           done
-          "$fcs" pack lint --allow-unsigned "${packs[@]/#/downloaded/pack/}" > dist/combined-pack-check.json
+          "$fcs" pack lint --site "$site" "${packs[@]/#/downloaded/pack/}" > dist/combined-pack-check.json
+          jq -e '(.packs | length) == 7 and ([.packs[].id] | unique | length) == 7 and
+            all(.packs[]; .trust == "site-approved-signature")' dist/combined-pack-check.json
+          jq -e --slurpfile report dist/combined-pack-check.json '
+            [.pack.packs[] | {id,version}] | sort_by(.id) ==
+            ([$report[0].packs[] | {id,version}] | sort_by(.id))' dist/revisions.json
       - name: Assemble complete Tapis ZIP without compiling components
         env:
           PACK_TAG: ${{ inputs.pack_tag }}
         run: |
           python3 scripts/assemble_bundle.py --source hpc_archive --binaries dist/binaries --workbench dist/workbench/flexserv-workbench.tar.gz --pack-tag "$PACK_TAG" --revisions dist/revisions.json --output dist/Tapis-FlexServ.zip
           unzip -t dist/Tapis-FlexServ.zip
+      - name: Smoke test signed Slurm registration from the ZIP
+        timeout-minutes: 3
+        run: bash tests/release/slurm-smoke.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Tapis-FlexServ-${{ github.run_id }}-${{ github.run_attempt }}

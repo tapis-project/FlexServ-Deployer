@@ -96,7 +96,9 @@ def prepare(downloads, output, deployer_commit):
             versions.add(Path(str(stem) + '-version.txt').read_text().strip())
             abi[platform] = json.loads(Path(str(stem) + '-abi.json').read_text())
             toolchains[platform] = Path(str(stem) + '-rust.txt').read_text().strip()
-            site_configs.add(Path(str(stem) + '-site-config-commit.txt').read_text().strip())
+            # Runtime-configured releases omit this sidecar on both architectures.
+            pin = Path(str(stem) + '-site-config-commit.txt')
+            site_configs.add(pin.read_text().strip() if pin.exists() else None)
             if abi[platform]['architecture'] != arch:
                 raise ValueError('Binary ABI architecture mismatch: ' + component)
             package = f'{prefix}-linux-{arch}'
@@ -114,8 +116,9 @@ def prepare(downloads, output, deployer_commit):
         selected.update(version=versions.pop(), abi=abi, toolchains=toolchains)
     if len(site_configs) != 1:
         raise ValueError('Components were built against different site configurations')
-    for component, *_ in COMPONENTS:
-        metadata[component]['site_config_commit'] = next(iter(site_configs))
+    if None not in site_configs:
+        for component, *_ in COMPONENTS:
+            metadata[component]['site_config_commit'] = next(iter(site_configs))
     workbench = downloads / 'gateway' / WORKBENCH
     if not workbench.is_file():
         raise ValueError('Gateway release has no workbench')

@@ -1,60 +1,48 @@
-# Independent component releases
+# Tapis bundle for feature/vscode_ui
 
-Gateway binaries are released by `tapis-project/FlexServ` from `feature/1.5.0`.
-Capability Server binaries are released by `tapis-project/FlexServ-FCS` from
-`feature/new_fcs`. Both releases contain Linux x86_64 and aarch64 binaries,
-source/version/toolchain/ABI sidecars, and `release-assets.sha256` covering every
-asset other than the inventory itself.
+Dispatch `publish-flexserv-bundle.yml` on `feature/vscode_ui`. The defaults select
+`gateway-2.0.0-alpha1`, `fcs-2.0.0-alpha1` and `pack-v2.0.0-alpha1` from the
+three tapis-project repositories. Push runs validate the branch. Manual runs
+upload the ZIP, checksum and lint reports for 90 days without updating Alpha 44.
 
-`tapis-project/FlexServ-FCS-Pack`, branch `feature/new_fcs`, releases
-`tapis-workflow-pack.zip` and `vllm-pack.zip`. They are generated from one reviewed
-catalog, each with its own complete Pack checksum and required helpers.
-Their release includes source metadata and a release asset inventory.
+The downloader checks release ancestry, GitHub asset digests and the full
+release inventories. BUILD.json records the component commits and asset hashes.
+The ZIP includes both Linux architectures, AMD companions and the Workbench.
+Jobs fetch the selected archives from the tag in pack-tag.txt at startup.
 
-The Deployer's `feature/1.5.0-alpha` workflow assembles published assets; it never
-checks out component source, installs Rust, invokes component build workflows or
-compiles binaries. Manual dispatch requires an explicit Pack release tag. The
-selected tag is stored in `pack-tag.txt`; no Pack ZIP is embedded. Gateway and
-FCS tags remain optional selections. Branch pushes run checks only.
+The bundled site/packs.yaml pins the TACC Ed25519 public key and the exact
+pack.yaml hashes of the seven signed archives. Review these pins and permission
+ceilings when updating the Pack release. CI runs the released amd64 FCS against
+each archive and all seven together. The resource and connection fixtures under
+tests/release/qualification-site come from FlexServ-FCS-Pack at ff02a9f.
+They are used for offline checks only.
 
-For the first multi-ZIP release, select `gateway-1.5.0-alpha-2` and
-`fcs-1.5.0-alpha-2` explicitly. The earlier Gateway alpha-1 release does not
-enforce the new protected per-Pack ZIP arguments. The assembler verifies asset
-integrity and the FCS registry, but does not yet prove Gateway/FCS protocol
-compatibility for every arbitrary combination of release tags. Check any
-different pair against its release and integration evidence before publishing.
+## Runtime setup
 
-Every CI download must match both the release inventory and GitHub's asset
-digest. Binary source sidecars must match the selected tag commit, and the two
-architectures must report the same version. CI validates both standalone Packs
-and their combined registry using the selected FCS; their files are not merged
-or included in the published bundle. No downloaded hooks or scripts are executed.
+Use the same absolute paths on every node. Set `FLEXSERV_SITE_CONFIG_FILE`
+to the cluster catalog. Alpha1 supports schema 4 and 5 with two resource
+roots and partitions per system. The catalog at FlexServ-Site-Configs
+commit `a2adc74` uses this layout. Set `FLEXSERV_SITE_ID` and
+`FLEXSERV_SYSTEM_ID` to exact catalog keys. Slurm selects the partition.
+An optional `FLEXSERV_SITE_CONFIG_SHA256` pins the file. Both binaries
+must agree on the resolved configuration. The public model pool must exist
+and the user root must be private and owned by the job account.
 
-On the head node, the FCS prepares the selected public release ZIPs and verifies
-their sidecars and complete inventories. Its protected per-job result records
-their paths, ZIP digests and inventory pins; all ranks load the same ordered
-selection. A semicolon-delimited `PACK_TO_LOAD` may also select local ZIP paths.
-Sidecars fetched from the same release provide integrity, not independent
-publisher authentication. Existing self-contained single-Pack bundles remain
-supported. BUILD.json records the selected release and source metadata. Internal
-Gateway/FCS mutual TLS and public HTTP/HTTPS remain independently configured.
+Set `FLEXSERV_FCS_SITE_DIR` to the host policy directory, defaulting to the
+extracted `site/`. Supply FCS resource sets in `site_config.yaml` and
+connections in `connections.yaml`. These are separate from the cluster
+catalog. Provide `policy.yaml` for the permitted agent roles and
+`resources.yaml` for site resources as needed. If the site supplies resources.yaml, its resources take precedence.
+Otherwise backend preparation generates rank-specific deployment resources
+using a loopback health endpoint and the preinstalled, read-only site vLLM
+environment. The site's programs must include python and uv mapped to the
+catalog venv interpreter and the user's uv executable. Supply matching
+deployment_health connection rules and workflow policy for deployment calls. The verified bundle supplies `packs.yaml`.
+The default PACK_TO_LOAD is `tapis-pack.zip;vllm-pack.zip`.
 
-Gateway/FCS branch pushes run lightweight publication fixtures. Native binaries
-are built for their component release tags or explicit manual dispatch. Pack
-branch checks package data only. Deployer branch pushes run checks only. Manual
-assembly supplies a Pack tag and can refresh Alpha 44 after all checks pass. No
-new Deployer tag or release is created.
-
-Component releases require an existing tag at their selected source commit. Push
-the tag to the appropriate tapis-project component repository, or select it in
-that repository's manual workflow. Pack and script changes need no Gateway/FCS
-rebuild.
-
-The existing `FLEXSERV_SOURCE_TOKEN` is used only to read component releases.
-The Deployer's own `GITHUB_TOKEN` refreshes
-`tapis-flexserv-1.5.0-alpha-44` until the Beta transition. The original Alpha 44
-Git tag remains unchanged. Each successful assembly retains a run/attempt-specific
-Actions artifact for 90 days; BUILD.json and the archive checksum identify its
-exact source and component assets. The release notes link to the current assembly
-commit and run. GitHub replaces ZIP and checksum separately; verify and retry a
-download during updates. A published 1.5.0 Beta freezes automatic Alpha promotion.
+Ranks listen on `FLEXSERV_FCS_PORT` (default 18200). Gateway registration
+uses `FLEXSERV_FAE_HOST` (default first allocated node) on a dynamic port.
+Allow these internal connections across allocated nodes. The workflow runs
+the released binaries with a single simulated Slurm rank and checks
+registration and TLS cleanup. Test multi-node network access and GPU
+provisioning on the target cluster.

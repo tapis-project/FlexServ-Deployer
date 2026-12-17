@@ -68,7 +68,7 @@
       "envVariables": [
         {
           "key": "PACK_TO_LOAD",
-          "value": "tapis-workflow-pack.zip;vllm-pack.zip",
+          "value": "tapis-pack.zip;vllm-pack.zip",
           "description": "Semicolon-separated Pack release filenames or local ZIP paths for the Capability Server.",
           "inputMode": "INCLUDE_BY_DEFAULT"
         },
@@ -79,28 +79,52 @@
           "inputMode": "INCLUDE_BY_DEFAULT"
         },
         {
-          "key": "PRI_MODEL_REPO",
-          "value": "HOST_EVAL($SCRATCH)/flexserv/models",
-          "description": "Writable private model repository on the execution host.",
-          "inputMode": "INCLUDE_BY_DEFAULT"
-        },
-        {
-          "key": "PUB_MODEL_REPO",
-          "value": "/work/projects/aci/cic/apps/flexserv/models",
-          "description": "Existing public model repository; override for your site if necessary.",
-          "inputMode": "INCLUDE_BY_DEFAULT"
-        },
-        {
           "key": "FLEXSERV_SITE",
           "value": "tacc",
           "description": "TACC login forwarding with optional TAP integration.",
           "inputMode": "INCLUDE_BY_DEFAULT"
         },
         {
-          "key": "FLEXSERV_VENV_ROOT",
-          "value": "HOST_EVAL($HOME)/tapis-app/flexserv/virt_envs",
-          "description": "Private userspace runtime root, owned by the job account.",
-          "inputMode": "INCLUDE_BY_DEFAULT"
+          "key": "FLEXSERV_SITE_ID",
+          "value": "",
+          "description": "Catalog site ID, for example TACC.",
+          "inputMode": "INCLUDE_ON_DEMAND"
+        },
+        {
+          "key": "FLEXSERV_SYSTEM_ID",
+          "value": "",
+          "description": "Case-sensitive system ID from the site catalog.",
+          "inputMode": "INCLUDE_ON_DEMAND"
+        },
+        {
+          "key": "FLEXSERV_SITE_CONFIG_FILE",
+          "value": "",
+          "description": "Absolute cluster path to the runtime catalog.",
+          "inputMode": "INCLUDE_ON_DEMAND"
+        },
+        {
+          "key": "FLEXSERV_SITE_CONFIG_SHA256",
+          "value": "",
+          "description": "Optional SHA-256 of the cluster catalog.",
+          "inputMode": "INCLUDE_ON_DEMAND"
+        },
+        {
+          "key": "FLEXSERV_FCS_SITE_DIR",
+          "value": "",
+          "description": "Shared directory containing FCS site_config.yaml and connections.yaml.",
+          "inputMode": "INCLUDE_ON_DEMAND"
+        },
+        {
+          "key": "FLEXSERV_FCS_PORT",
+          "value": "",
+          "description": "Fixed FCS port on each Slurm node (default 18200).",
+          "inputMode": "INCLUDE_ON_DEMAND"
+        },
+        {
+          "key": "FLEXSERV_FAE_HOST",
+          "value": "",
+          "description": "Gateway registration host (default first allocated node).",
+          "inputMode": "INCLUDE_ON_DEMAND"
         }
       ],
       "archiveFilter": {

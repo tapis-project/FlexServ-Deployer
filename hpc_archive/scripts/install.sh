@@ -2,6 +2,8 @@
 # Verify release bytes and prepare userspace runtimes without interpreter glue.
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/common.sh"
 
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/site-config.sh"
+
 select_arch() {
     case "$(uname -m)" in
         x86_64|amd64|x64) ARCH=amd64 ;;
@@ -28,7 +30,7 @@ prepare_selected_packs() (
     set -e
     local root=$FLEXSERV_JOB_DIR tag selection cache="$FLEXSERV_JOB_DIR/runtime/packs"
     tag=$(cat "$root/pack-tag.txt")
-    selection=${PACK_TO_LOAD-'tapis-workflow-pack.zip;vllm-pack.zip'}
+    selection=${PACK_TO_LOAD-'tapis-pack.zip;vllm-pack.zip'}
     no_link_path "$root" runtime && no_link_path "$root" runtime/packs || {
         echo 'Pack cache cannot be a symbolic link.' >&2; exit 1;
     }
@@ -40,11 +42,14 @@ prepare_selected_packs() (
         if (($items|length)==0 or ($items|length)>16 or any($items[]; .=="" or test("[\\r\\n]")))
         then error("Invalid PACK_TO_LOAD selection")
         else {release_tag:$tag,selections:$items,output_dir:$cache} end' > "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json"
-    "$FCS_BIN" --prepare-packs "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json" > "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json"
+    chmod 600 "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json"
+    "$FCS_BIN" pack prepare "$FLEXSERV_PACK_SELECTION_SCRATCH/request.json" --site "${FLEXSERV_JOB_SITE:-$root/site}" > "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json"
     jq -e --arg prefix "$cache/" --arg tag "$tag" '
         .release_tag==$tag and (.packs|type)=="array" and (.packs|length)>0 and (.packs|length)<=16 and
         all(.packs[]; (.name|type)=="string" and (.name|length)>0 and
             (.source=="github" or .source=="local") and (.path|type)=="string" and (.path|startswith($prefix)) and
+            (.pin.id|type)=="string" and (.pin.version|type)=="string" and
+            .pin.sha256==.checksums_sha256 and (.pin.publisher_pub|test("^[A-Za-z0-9_-]{43}$")) and
             (.checksums_sha256|type)=="string" and (.checksums_sha256|test("^[a-f0-9]{64}$")) and
             (.zip_sha256|type)=="string" and (.zip_sha256|test("^[a-f0-9]{64}$"))) and
         (.visible_tools|type)=="array" and all(.visible_tools[]; type=="string")' "$FLEXSERV_PACK_SELECTION_SCRATCH/packs.json" >/dev/null || {
@@ -116,45 +121,29 @@ venv_ready() {
     done
 }
 inspect_accelerator_backend() {
-    "$FCS_BIN" --internal-host-probe | jq -er '
-        [.gpus[]? | ((.device_type//"")+" "+(.name//"")|ascii_downcase) |
-          if test("nvidia|cuda") then "cuda" elif test("amd|radeon|rocm") then "rocm"
-          elif test("intel|xpu") then "xpu" else empty end] | unique |
-        if length==1 then .[0] else error("Set FLEXSERV_ACCELERATOR_BACKEND explicitly") end'
+    if [[ -n ${ROCR_VISIBLE_DEVICES:-} ]] || command -v rocm-smi >/dev/null; then echo rocm
+    elif [[ -n ${ZE_AFFINITY_MASK:-} ]] || command -v xpu-smi >/dev/null; then echo xpu
+    elif [[ -n ${CUDA_VISIBLE_DEVICES:-} ]] || command -v nvidia-smi >/dev/null; then echo cuda
+    else echo 'Set FLEXSERV_ACCELERATOR_BACKEND to cuda, rocm or xpu.' >&2; return 1; fi
 }
 ensure_backend_environments() {
-    require_commands flock timeout stat
-    mkdir -p "$FLEXSERV_VENV_ROOT" || { echo 'Set a writable FLEXSERV_VENV_ROOT.' >&2; return 1; }
-    local identity owner mode canonical
-    identity=$(stat -c '%u %a' "$FLEXSERV_VENV_ROOT" 2>/dev/null || stat -f '%u %Lp' "$FLEXSERV_VENV_ROOT")
-    read -r owner mode <<< "$identity"
-    canonical=$(cd -- "$FLEXSERV_VENV_ROOT" && pwd -P)
-    [[ "$canonical" == "$FLEXSERV_VENV_ROOT" && "$owner" == "$(id -u)" ]] && (( (8#$mode & 8#022)==0 )) || {
-        echo 'Use a canonical VENV root owned by this account and not writable by other accounts.' >&2; return 1;
-    }
-    exec 9>"$FLEXSERV_VENV_ROOT/.install-$HARDWARE_ENV.lock"; flock 9
+    # Site administrators provision the shared venv. Jobs never install into it.
+    require_commands timeout
+    export PYTHONDONTWRITEBYTECODE=1
+    if [[ ! -x "$FLEXSERV_VLLM_VENV_PATH/bin/python" || ! -x "$FLEXSERV_VLLM_VENV_PATH/bin/vllm" ]]; then
+        echo "Missing site vLLM environment at $FLEXSERV_VLLM_VENV_PATH. Use --control-plane-only to skip backend preparation." >&2
+        return 1
+    fi
     export FLEXSERV_ACCELERATOR_BACKEND=${FLEXSERV_ACCELERATOR_BACKEND:-$(inspect_accelerator_backend)}
     case "$FLEXSERV_ACCELERATOR_BACKEND" in cuda|xpu|rocm) ;; *) echo 'No supported accelerator backend.' >&2; return 1 ;; esac
     ensure_uv
-    export UV_PYTHON_INSTALL_DIR="$FLEXSERV_VENV_PYTHON_INSTALL_DIR"
-    "$UV_BIN" python install 3.13
-    local vllm="vllm${VLLM_VERSION:+==$VLLM_VERSION}" aiperf="aiperf${AIPERF_VERSION:+==$AIPERF_VERSION}"
-    if ! venv_ready "$FLEXSERV_VLLM_VENV_PATH/bin/python" "$vllm" "$aiperf" ||
-       ! "$UV_BIN" pip check --python "$FLEXSERV_VLLM_VENV_PATH/bin/python"; then
-        if [[ ! -x "$FLEXSERV_VLLM_VENV_PATH/bin/python" ]]; then "$UV_BIN" venv --python 3.13 "$FLEXSERV_VLLM_VENV_PATH"; fi
-        local index_args=()
-        if [[ -n ${FLEXSERV_VLLM_INDEX:-} ]]; then index_args=(--index "$FLEXSERV_VLLM_INDEX"); fi
-        case "$FLEXSERV_ACCELERATOR_BACKEND" in
-            xpu|rocm) [[ ${#index_args[@]} != 0 ]] || { echo 'Set FLEXSERV_VLLM_INDEX for XPU/ROCm.' >&2; return 1; } ;;
-        esac
-        "$UV_BIN" pip install --only-binary=:all: --python "$FLEXSERV_VLLM_VENV_PATH/bin/python" \
-            ${index_args[@]+"${index_args[@]}"} "$vllm" "$aiperf"
-        venv_ready "$FLEXSERV_VLLM_VENV_PATH/bin/python" "$vllm" "$aiperf"
-        "$UV_BIN" pip check --python "$FLEXSERV_VLLM_VENV_PATH/bin/python"
-    fi
-    # Package CLIs perform their normal imports; detailed runtime checks stay in FCS.
+    export UV_PYTHON_INSTALL_DIR="$FLEXSERV_USER_ROOT/python"
     timeout 60 "$FLEXSERV_VLLM_VENV_PATH/bin/vllm" --version
-    timeout 60 "$FLEXSERV_VLLM_VENV_PATH/bin/aiperf" --version
+    if [[ -x "$FLEXSERV_VLLM_VENV_PATH/bin/aiperf" ]]; then
+        timeout 60 "$FLEXSERV_VLLM_VENV_PATH/bin/aiperf" --version
+    fi
+    mkdir -p "$FLEXSERV_USER_ROOT/virt_envs"
+    exec 9>"$FLEXSERV_USER_ROOT/virt_envs/.install-$HARDWARE_ENV.lock"; flock 9
     ensure_max
     local packages python_version max_version=
     packages=$("$UV_BIN" pip list --python "$FLEXSERV_VLLM_VENV_PATH/bin/python" --format json)
@@ -212,25 +201,28 @@ install_flexserv() {
     valid_port "$LOCAL_PORT" || { echo 'Invalid LOCAL_PORT.' >&2; return 1; }
     [[ "$STARTUP_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,4}$ ]] || { echo 'Invalid startup timeout.' >&2; return 1; }
     mkdir -p "$FLEXSERV_JOB_DIR/tmp" "$FLEXSERV_JOB_DIR/runtime" "$FLEXSERV_JOB_DIR/logs" "$FLEXSERV_JOB_DIR/reports"
-    mkdir -p "$PRI_MODEL_REPO"
-    [[ -d "$PUB_MODEL_REPO" ]] || mkdir -p "$PUB_MODEL_REPO"
     select_arch
     # Verify the FCS executable before using it to validate external Pack ZIPs.
     verify_inventory "$FLEXSERV_JOB_DIR" "$FLEXSERV_JOB_DIR/checksums.sha256"
     GATEWAY_BIN="$FLEXSERV_JOB_DIR/bin/flexserv-gateway-$ARCH.bin"
-    FCS_BIN="$FLEXSERV_JOB_DIR/bin/flexserv-capability-server-$ARCH.bin"
-    awk -v gateway="bin/flexserv-gateway-$ARCH.bin" -v fcs="bin/flexserv-capability-server-$ARCH.bin" '
+    FCS_BIN="$FLEXSERV_JOB_DIR/bin/fcs-$ARCH.bin"
+    awk -v gateway="bin/flexserv-gateway-$ARCH.bin" -v fcs="bin/fcs-$ARCH.bin" '
         substr($0,67)==gateway {a=1} substr($0,67)==fcs {b=1} END {exit !(a && b)}' "$FLEXSERV_JOB_DIR/checksums.sha256" || {
         echo 'Bundle inventory must cover both selected executables.' >&2; return 1;
     }
     chmod u+x "$GATEWAY_BIN" "$FCS_BIN"
+    export ALL_SMI_AMD_PLUGIN="$FLEXSERV_JOB_DIR/bin/liball_smi_amd-$ARCH.so"
+    load_runtime_site
     verify_bundle
+    GATEWAY_WORKBENCH_DIR=$(mktemp -d "$FLEXSERV_JOB_DIR/runtime/workbench.XXXXXXXX")
+    export GATEWAY_WORKBENCH_DIR
+    tar -xzf "$FLEXSERV_JOB_DIR/workbench/flexserv-workbench.tar.gz" -C "$GATEWAY_WORKBENCH_DIR"
     if awk 'substr($0,67)=="pack-tag.txt" {found=1} END {exit !found}' "$FLEXSERV_JOB_DIR/checksums.sha256"; then
         export FLEXSERV_PACK_MODE=multi
     else
         export FLEXSERV_PACK_MODE=legacy
     fi
-    "$GATEWAY_BIN" --version; "$FCS_BIN" --export-native-contracts >/dev/null
+    "$GATEWAY_BIN" --version; "$FCS_BIN" export native-contracts >/dev/null
     export GATEWAY_BIN FCS_BIN
     if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 ]]; then ensure_backend_environments; fi
 }

@@ -11,7 +11,6 @@ for flag in "${TAPIS_ENABLE_HTTPS:-0}" "${TAPIS_TRUST_REMOTE_CODE:-0}" "${TAPIS_
 done
 jq -n --arg name "${TAPIS_JOB_NAME:-flexserv-1.5.0-check}" \
     --arg system "$TAPIS_EXEC_SYSTEM_ID" --arg queue "$TAPIS_LOGICAL_QUEUE" --arg allocation "$TAPIS_ALLOCATION" \
-    --arg private "${PRI_MODEL_REPO:-}" --arg public "${PUB_MODEL_REPO:-}" \
     --arg runtime "${FLEXSERV_RUNTIME_ROOT:-}" \
     --arg packs "${PACK_TO_LOAD:-}" \
     --argjson https "${TAPIS_ENABLE_HTTPS:-0}" --argjson trust "${TAPIS_TRUST_REMOTE_CODE:-0}" \
@@ -22,5 +21,6 @@ jq -n --arg name "${TAPIS_JOB_NAME:-flexserv-1.5.0-check}" \
           {name:"trustRemoteCode",arg:"--trust-remote-code",include:($trust==1)},
           {name:"controlPlaneOnly",arg:"--control-plane-only",include:($control==1)}]),
         schedulerOptions:[{name:"allocation",arg:("-A "+$allocation)}],
-        envVariables:([{key:"PRI_MODEL_REPO",value:$private},{key:"PUB_MODEL_REPO",value:$public},
+        envVariables:([(["FLEXSERV_SITE_ID", "FLEXSERV_SYSTEM_ID", "FLEXSERV_SITE_CONFIG_FILE", "FLEXSERV_SITE_CONFIG_SHA256", "FLEXSERV_FCS_SITE_DIR", "FLEXSERV_FCS_PORT", "FLEXSERV_FAE_HOST"][] as $key |
+          {key:$key,value:(env[$key] // "")}),
           {key:"FLEXSERV_RUNTIME_ROOT",value:$runtime},{key:"PACK_TO_LOAD",value:$packs}]|map(select(.value!="")))}}'
