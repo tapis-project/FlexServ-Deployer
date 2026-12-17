@@ -84,10 +84,14 @@ partitions before retrying.
 
 Configure `FLEXSERV_SHARED_RESOURCE_DIR`, `FLEXSERV_SITE_ID` and
 `FLEXSERV_SYSTEM_ID` in the execution system or a site environment module.
-Unzip `Tapis-FlexServ.zip` into a private job working directory shared by
-all ranks. Point the Tapis app at `app/run_flexserv.sh` inside its existing
-Slurm allocation. The ZIP contains just that script. The 1.5 app definition
-is separate.
+Point the Tapis ZIP runtime at `Tapis-FlexServ.zip`. Following the
+[Tapis shell script example](https://github.com/tapis-project/application-repository/tree/main/shell-script/zip_build),
+the archive contains a root-level `tapisjob.manifest` with
+`tapisjob_executable=app/run_flexserv.sh` and the executable launcher at that path.
+The 1.5 app definition is separate.
+
+For a manual check inside an existing Slurm allocation, extract the ZIP into
+a private job working directory shared by all ranks and run the launcher there.
 
 ```bash
 bash app/run_flexserv.sh

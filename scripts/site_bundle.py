@@ -97,6 +97,9 @@ if __name__ == "__main__":
         bundle(dest / "FlexServ-install.zip", files, sys.argv[1] == "build")
         bundle(
             dest / "Tapis-FlexServ.zip",
-            {"app/run_flexserv.sh": Path("site_release/run_flexserv.sh")},
+            {
+                "tapisjob.manifest": Path("hpc_archive/tapisjob.manifest"),
+                "app/run_flexserv.sh": Path("site_release/run_flexserv.sh"),
+            },
             sys.argv[1] == "build",
         )

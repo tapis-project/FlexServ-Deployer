@@ -50,13 +50,16 @@ SRUN
 fi
 export GATEWAY_BIND_HOST=127.0.0.1 LOCAL_PORT=18201 STARTUP_TIMEOUT_SECONDS=60
 cd "$scratch/tapis"
-if bash app/run_flexserv.sh --version 0.0.0-rc9999; then exit 1; fi
+entry=$(sed -n 's/^tapisjob_executable=//p' tapisjob.manifest)
+[[ $entry == app/run_flexserv.sh && -f $entry && -x $entry ]]
+launcher="$PWD/$entry"
+if "$launcher" --version 0.0.0-rc9999; then exit 1; fi
 for mode in default explicit; do
     mkdir "$mode"
     cd "$mode"
     args=()
     if [[ $mode == explicit ]]; then args+=(--version "$version"); fi
-    bash ../app/run_flexserv.sh "${args[@]}" --control-plane-only &
+    "$launcher" "${args[@]}" --control-plane-only &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true' EXIT
     for _ in {1..120}; do
