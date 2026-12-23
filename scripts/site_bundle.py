@@ -52,7 +52,10 @@ def collect(work, version, commit, *, source=published, key=RELEASE_KEY):
             and meta["version"] == version
             and meta["commit"] == identity["commit"]
             and re.fullmatch("[a-f0-9]{40}", meta["commit"])
-            and re.fullmatch("[1-9][0-9]*", str(meta["run"])),
+            and (
+                re.fullmatch("[1-9][0-9]*", str(meta["run"]))
+                or (build["rehearsal"] and meta["run"] == "local")
+            ),
             "Wrong source for " + component,
         )
         build["components"][component] = dict(

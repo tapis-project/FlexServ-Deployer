@@ -440,7 +440,7 @@ class Site(unittest.TestCase):
                 "version": version,
                 "commit": "f" * 40,
                 "repository": repository,
-                "run": "123",
+                "run": "local" if component == "pack" else "123",
             }
             (folder / "release.json").write_text(json.dumps(info))
             if component == "pack":
@@ -479,6 +479,7 @@ class Site(unittest.TestCase):
         rehearse(inputs, version, out, pub, "a" * 40)
         record = install.metadata(out / "rehearsal.json")
         self.assertTrue(record["rehearsal"])
+        self.assertEqual(record["components"]["pack"]["run"], "local")
         self.assertEqual(len(record["archives"]), 2)
         self.assertEqual(len(record["packs"]), 7)
         extracted = self.root / "extracted"

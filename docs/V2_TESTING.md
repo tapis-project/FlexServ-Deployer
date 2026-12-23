@@ -21,7 +21,9 @@ Place one complete set of component assets in each of `gateway/`, `fcs/`
 and `pack/` under an inputs directory. Each directory needs the same file
 layout used by its component release, including `release.json` with
 repository, version, commit and run ID and `release-assets.sha256` covering
-every other asset. The pack directory also needs `pack-source.json` and the
+every other asset. For components built locally set the run field to
+`local` in the rehearsal input. Published components require a numeric
+Actions run ID. The pack directory also needs `pack-source.json` and the
 individual ZIP checksums. Keep the publisher name and pack IDs consistent
 with the official inventory. Use the corresponding base64url Ed25519 public
 key for locally signed fixtures. Keep signing secrets outside Deployer.
