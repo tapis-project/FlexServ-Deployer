@@ -46,11 +46,26 @@ jobs:
           run-id: ${{ inputs.source_run_id || github.run_id }}
       - run: |
           sudo apt-get update
-          sudo apt-get install -y python3-yaml python3-cryptography
+          sudo apt-get install -y python3-yaml python3-cryptography libdrm-amdgpu1
           (cd dist && sha256sum --check --strict release-assets.sha256)
+          jq -e --arg sha "$GITHUB_SHA" '
+            .commit==$sha and .build.commit==$sha and .build.rehearsal==false and
+            .build.version==.version and .build.run==.run and
+            (.build.packs|length)==7 and (.archives|length)==2' dist/release.json
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_site_install.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_release_candidate.py'
-          bash tests/release/installed-smoke.sh
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_pack_runtime.py'
+      - name: Check manual build identity and both ZIPs
+        if: inputs.source_run_id != ''
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          PUBLISH: 'false'
+        run: |
+          export RELEASE_VERSION
+          RELEASE_VERSION=$(jq -er .version dist/release.json)
+          python3 scripts/release_candidate.py verify
+      - name: Start the installed build through the Tapis ZIP
+        run: bash tests/release/installed-smoke.sh
   cluster:
     if: github.event_name == 'workflow_dispatch' && inputs.real_cluster
     needs: linux

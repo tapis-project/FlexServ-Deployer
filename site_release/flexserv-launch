@@ -7,7 +7,13 @@ for id in "$FLEXSERV_SYSTEM_ID" "$SLURM_JOB_PARTITION" "$FLEXSERV_SITE_ID"; do
     [[ $id =~ ^[[:alnum:]_][[:alnum:]_.-]*$ ]] || exit 2
 done
 root=$(realpath -e "${FLEXSERV_SHARED_RESOURCE_DIR:?}/software/flexserv")
-system="$root/systems/$FLEXSERV_SYSTEM_ID"
+# Writers own the exclusive lock until commit or verified rollback.
+exec 8<"$root/.lock"
+flock -s 8
+[[ ! -e "$root/.journal" ]] || { echo 'Interrupted activation. An administrator must rerun the installer.' >&2; exit 1; }
+snapshot=$(realpath -e "$root/.active")
+[[ $(dirname "$snapshot") == "$root/.snapshots" ]] || exit 1
+system="$snapshot/systems/$FLEXSERV_SYSTEM_ID"
 part="$system/$SLURM_JOB_PARTITION"
 version=${FLEXSERV_VERSION:-}
 if [[ ${1:-} == --version ]]; then version=${2:?Missing version}; shift 2; fi
@@ -27,15 +33,31 @@ jq -e --arg arch "$arch" --arg version "$actual" --arg build "$(basename "$home"
     echo "Incompatible installation $home for $arch" >&2; exit 1;
 }
 export FLEXSERV_HOME=$home
-FLEXSERV_SITE_CONFIG_FILE=$(realpath -e "$system/catalog")
-FLEXSERV_FCS_SITE_DIR=$(realpath -e "$system/site")
-export FLEXSERV_SITE_CONFIG_FILE FLEXSERV_FCS_SITE_DIR
+catalog=$(realpath -e "$system/catalog")
+if [[ -n ${FLEXSERV_SITE_CONFIG_FILE:-} && $(realpath -e "$FLEXSERV_SITE_CONFIG_FILE") != "$catalog" ]]; then
+    echo 'Requested site file disagrees with the installed site.' >&2; exit 1
+fi
+export FLEXSERV_SITE_CONFIG_FILE=$catalog
+unset FLEXSERV_JOB_CONTEXT
+if [[ -L $system/overrides ]]; then
+    overrides=$(realpath -e "$system/overrides")
+    if [[ -n ${FLEXSERV_SITE_OVERRIDES_FILE:-} && $(realpath -e "$FLEXSERV_SITE_OVERRIDES_FILE") != "$overrides" ]]; then
+        echo 'Requested overrides disagree with the installed site.' >&2; exit 1
+    fi
+    export FLEXSERV_SITE_OVERRIDES_FILE=$overrides
+elif [[ -n ${FLEXSERV_SITE_OVERRIDES_FILE:-} ]]; then
+    echo 'This installation has no configured overrides.' >&2; exit 1
+else
+    unset FLEXSERV_SITE_OVERRIDES_FILE
+fi
+exec 8<&-
+printf 'FlexServ %s using %s\n' "$actual" "$home"
 export GATEWAY_UI_DIR="$home/ui" ALL_SMI_AMD_PLUGIN="$home/bin/liball_smi_amd.so"
 export FLEXSERV_PREPARE_BACKENDS=${FLEXSERV_PREPARE_BACKENDS:-0}
 export FLEXSERV_PACK_MODE=multi
 # Working directory must be shared across the user's allocated nodes.
-job=$(mktemp -d "$PWD/flexserv-job.XXXXXXXX")
-for item in app scripts site pack-tag.txt; do ln -s "$home/$item" "$job/$item"; done
+job=$(mktemp -d "$(pwd -P)/flexserv-job.XXXXXXXX")
+for item in app scripts pack-tag.txt; do ln -s "$home/$item" "$job/$item"; done
 export FLEXSERV_JOB_DIR=$job
 cd "$job"
 exec bash "$job/app/run_flexserv.sh" "$@"

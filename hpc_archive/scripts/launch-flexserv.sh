@@ -2,28 +2,22 @@
 # Bash owns Slurm orchestration; Gateway/FCS own identities, policies and processes.
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/common.sh"
 
-prepare_rank_site() {
-    local policy=$1 site=$2 packs=$3 bind raw
+prepare_rank_context() {
+    local policy=$1 bind raw
     mkdir -p "$policy/work" "$policy/runtimes"; chmod 700 "$policy"
-    # Alpha1 only accepts a local health endpoint in generated host policy.
     bind=${FLEXSERV_SERVICE_BIND:-127.0.0.1}
     raw=${FLEXSERV_GPU_DEVICES:-${CUDA_VISIBLE_DEVICES:-${ROCR_VISIBLE_DEVICES:-${ZE_AFFINITY_MASK:-}}}}
     [[ -n "$raw" ]] || { echo 'Set FLEXSERV_GPU_DEVICES to the Slurm-approved device IDs.' >&2; return 1; }
     valid_port "$FLEXSERV_SERVICE_PORT_START" && valid_port "$FLEXSERV_SERVICE_PORT_END" || return 1
-    jq -n --arg output "$policy" \
+    FLEXSERV_JOB_CONTEXT=$(jq -cn --arg output "$policy" \
         --arg principal workflow --arg root "$policy/runtimes" \
         --arg venv "$FLEXSERV_VLLM_VENV_PATH" --arg private "$PRI_MODEL_REPO" --arg public "$PUB_MODEL_REPO" \
         --arg uv "$HOME/.local/bin/uv" --arg hardware "$HARDWARE_ENV" --arg backend "$FLEXSERV_ACCELERATOR_BACKEND" \
         --arg devices "$raw" --arg bind "$bind" --arg host "$bind" \
-        --argjson packs "$packs" \
         --argjson start "$FLEXSERV_SERVICE_PORT_START" --argjson end "$FLEXSERV_SERVICE_PORT_END" \
         --argjson credential "$([[ -n ${FCS_VLLM_API_KEY:-} ]] && echo true || echo false)" \
-        -f "$FLEXSERV_JOB_DIR/scripts/host-request.jq" > "$policy/request.json"
-    chmod 600 "$policy/request.json"
-    "$FCS_BIN" host prepare "$policy/request.json" > "$policy/generated.json"
-    # Keep cluster declarations and restrictions. Use rank-local deployment resources.
-    cp "$site"/{packs,connections,site_config}.yaml "$policy/"
-    if [[ -f "$site/policy.yaml" ]]; then cp "$site/policy.yaml" "$policy/"; fi
+        -f "$FLEXSERV_JOB_DIR/scripts/host-request.jq") || return
+    export FLEXSERV_JOB_CONTEXT
 }
 
 fcs_worker() {
@@ -35,19 +29,32 @@ fcs_worker() {
     export ALL_SMI_AMD_PLUGIN="$FLEXSERV_JOB_DIR/bin/liball_smi_amd-$ARCH.so"
     if [[ -n ${FLEXSERV_HOME:-} ]]; then
         FCS_BIN="$FLEXSERV_HOME/bin/fcs"
+        check_installed_libraries || return
+        printf 'rank=%s home=%s snapshot=%s\n' "$rank" "$FLEXSERV_HOME" "$FLEXSERV_SITE_SNAPSHOT_SHA256"
         export ALL_SMI_AMD_PLUGIN="$FLEXSERV_HOME/bin/liball_smi_amd.so"
         jq -e --arg arch "linux_$(uname -m)" '.platform.sys_arch==$arch' "$FLEXSERV_HOME/installation.yaml" >/dev/null || return 1
     fi
-    local site=${FLEXSERV_JOB_SITE:?Missing runtime site} tls port path packs
+    local site=${FLEXSERV_SITE_CONFIG_FILE:?Missing v6 site file} tls port path packs
     local args=(serve)
     tls=$(jq -er .tls_dir "$runtime/job-launch.json") || return
     port=$(jq -er .fcs_port "$runtime/job-launch.json") || return
     valid_port "$port" || return 1
     packs=$(jq -ce '.packs | select(length>0)' "$FLEXSERV_JOB_DIR/runtime/packs.json") || return
     while IFS= read -r path; do args+=(--pack "$path"); done < <(jq -r '.[].path' <<< "$packs")
-    if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 && ! -f "$site/resources.yaml" ]]; then
-        prepare_rank_site "$runtime/config/host-$rank" "$site" "$packs"
-        site="$runtime/config/host-$rank"
+    if [[ -n ${FLEXSERV_ADDITIONAL_PACK_IDS:-} ]]; then
+        local rank_store="$runtime/packs-$rank"
+        mkdir -m 700 "$rank_store" || return
+        args+=(--pack-dir "$rank_store")
+    fi
+    unset FLEXSERV_JOB_CONTEXT
+    if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 ]]; then
+        if [[ -n ${FLEXSERV_HOME:-} ]]; then
+            [[ $(realpath -e "$FLEXSERV_VLLM_VENV_PATH") == "$FLEXSERV_VLLM_VENV_PHYSICAL" ]] || {
+                echo "vLLM selection changed during startup on rank $rank." >&2; return 1;
+            }
+        fi
+        prepare_rank_context "$runtime/work/host-$rank" || return
+        args+=(--job-context-env FLEXSERV_JOB_CONTEXT)
     fi
     args+=(--site "$site" --bootstrap "$runtime/job/bootstrap.json"
            --cert "$tls/certs/rank$rank.pem" --key "$tls/certs/rank$rank.key"
@@ -70,6 +77,44 @@ wait_marker() {
         sleep 0.2
     done
 }
+# A caller may name additional pack IDs, never arbitrary tool patterns. Admission
+# still requires the signed archive, site policy and unanimous rank confirmation.
+job_tool_grants() {
+    jq -ce --arg requested "${FLEXSERV_ADDITIONAL_PACK_IDS:-}" '
+        def related($a; $b):
+            $a==$b or ($a | startswith($b+".")) or ($b | startswith($a+"."));
+        (.packs | map(.pin.id)) as $startup |
+        ($startup + ["gateway","task","process","io.flexserv.base"] + .visible_tools) as $reserved |
+        ($requested | split(",")) as $ids |
+        if ($ids | length) + ($startup | length) > 16 then error("Too many pack IDs")
+        else . end |
+        (reduce $ids[] as $id ([];
+            if ($id | length > 128 or (test("^[a-z0-9_]+([.][a-z0-9_]+)+$")|not))
+                or any(($reserved + .)[]; related(.; $id))
+            then error("Invalid or overlapping additional pack ID")
+            else . + [$id] end
+        )) as $extra |
+        .visible_tools + ($extra | map(. + ".*")) +
+          ["gateway.operations.status","gateway.operations.result","gateway.operations.cancel","gateway.operations.list"] | unique
+    ' "$FLEXSERV_JOB_DIR/runtime/packs.json"
+}
+
+prepare_job_pack_store() {
+    unset GATEWAY_PACK_DIR GATEWAY_PACK_FCS GATEWAY_PACK_SITE GATEWAY_PACK_PINNED GATEWAY_PACK_WATCH_DIR
+    [[ -n ${FLEXSERV_ADDITIONAL_PACK_IDS:-} ]] || return 0
+    GATEWAY_PACK_DIR="$FLEXSERV_RUNTIME/gateway-packs"
+    GATEWAY_PACK_WATCH_DIR="$FLEXSERV_JOB_DIR/runtime/pack-inbox"
+    GATEWAY_PACK_FCS="${FCS_BIN:?Missing installed FCS}"
+    GATEWAY_PACK_PINNED=$(jq -er '
+        [.packs[].path] | select(length>0 and all(.[]; startswith("/") and (contains(":")|not))) | join(":")
+    ' "$FLEXSERV_JOB_DIR/runtime/packs.json") || {
+        echo 'Expected absolute startup pack paths without colons.' >&2; return 1;
+    }
+    mkdir -m 700 "$GATEWAY_PACK_DIR" "$GATEWAY_PACK_WATCH_DIR" || return
+    export GATEWAY_PACK_DIR GATEWAY_PACK_FCS GATEWAY_PACK_WATCH_DIR GATEWAY_PACK_PINNED
+    printf 'Additional signed packs can be placed in %s\n' "$GATEWAY_PACK_WATCH_DIR"
+}
+
 prepare_job_config() {
     local job end_text end now node rank=0 addresses endpoints='{}' tools packs
     job=$(TZ=UTC scontrol show job -o "$SLURM_JOB_ID")
@@ -98,7 +143,7 @@ prepare_job_config() {
     local port=${FLEXSERV_FCS_PORT:-18200} fae=${FLEXSERV_FAE_HOST:-$(head -n 1 "$FLEXSERV_RUNTIME/nodes.txt")}
     valid_port "$port" && [[ "$port" != "${LOCAL_PORT:-}" ]] || { echo 'Invalid FCS port.' >&2; return 1; }
     packs=$(jq -ce '[.packs[].pin] | select(length>0 and all(.[]; .id and .version and .sha256 and .publisher_pub))' "$FLEXSERV_JOB_DIR/runtime/packs.json") || return
-    tools=$(jq -c '.visible_tools + ["gateway.operations.status","gateway.operations.result","gateway.operations.cancel","gateway.operations.list"] | unique' "$FLEXSERV_JOB_DIR/runtime/packs.json")
+    tools=$(job_tool_grants) || return
     jq -n --arg job "$SLURM_JOB_ID" --arg run "$FLEXSERV_RUN_ID" --arg runtime "$FLEXSERV_RUNTIME" \
         --arg root "$FLEXSERV_USER_ROOT" --arg fae "$fae" --argjson port "$port" --arg until "$(utc_timestamp "$end")" --arg principal "$MCP_PRINCIPAL" \
         --argjson packs "$packs" \
@@ -108,7 +153,8 @@ prepare_job_config() {
     chmod 600 "$FLEXSERV_RUNTIME/job-launch.json"
 }
 launch_flexserv() {
-    export FLEXSERV_RUN_ID="run-$(secure_random_hex 16)"
+    FLEXSERV_RUN_ID="run-$(secure_random_hex 16)" || return
+    export FLEXSERV_RUN_ID
     export FLEXSERV_RUNTIME="$FLEXSERV_USER_ROOT/runs/$FLEXSERV_RUN_ID"
     local path
     for path in runs config/tls artifacts; do
@@ -120,6 +166,7 @@ launch_flexserv() {
     scontrol show hostnames "$SLURM_JOB_NODELIST" > "$FLEXSERV_RUNTIME/nodes.txt"
     chmod 600 "$FLEXSERV_RUNTIME/nodes.txt"
     prepare_job_config
+    prepare_job_pack_store
     local bind=${GATEWAY_BIND_HOST:-0.0.0.0} args=() network origin
     for network in ${FLEXSERV_TRUSTED_PROXY_NETWORKS:-}; do args+=(--trusted-proxy-network "$network"); done
     for network in ${FLEXSERV_LOGIN_PUBLIC_HOSTS:-}; do args+=(--mcp-allowed-host "$network:${LOGIN_PORT:-$LOCAL_PORT}"); done
@@ -146,6 +193,7 @@ launch_flexserv() {
     local count
     count=$(wc -l < "$FLEXSERV_RUNTIME/nodes.txt")
     (unset FLEXSERV_ADMIN_SECRET FCS_MCP_TOKEN FLEXSERV_TOKEN RAND_TOKEN GATEWAY_VLLM_API_KEY PACK_TO_LOAD
+    unset GATEWAY_PACK_DIR GATEWAY_PACK_FCS GATEWAY_PACK_PINNED GATEWAY_PACK_WATCH_DIR
     exec srun --overlap --exact --nodes="$count" --ntasks="$count" --ntasks-per-node=1 \
         --cpus-per-task="$FCS_CPUS_PER_TASK" --kill-on-bad-exit=1 --export=ALL \
         bash "$FLEXSERV_JOB_DIR/app/run_flexserv.sh" --fcs-worker "$FLEXSERV_RUNTIME" \

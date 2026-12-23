@@ -2,31 +2,28 @@
 """Offline site installer. Only read static metadata, even on a cross-architecture login node."""
 
 import argparse
-import base64
 import fcntl
-import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import uuid
+from pathlib import Path
 from zipfile import ZipFile
 
-import yaml
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from verified import (
+    ARCH,
+    authorize,
+    check_elf,
+    digest,
+    read_json,
+    read_yaml,
+    require,
+    verify_ui,
+)
 
 HERE = Path(__file__).resolve().parent
-ARCH = {"linux_x86_64": ("amd64", 62), "linux_aarch64": ("arm64", 183)}
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
+VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-(?:alpha|beta|rc)[0-9]+)?"
 
 
 def name(value):
@@ -37,131 +34,7 @@ def name(value):
     return value
 
 
-def within(request, limit):
-    """Fail closed on unfamiliar or expanded tool permissions."""
-    if isinstance(request, dict):
-        if "access" in request:
-            request = {k: v for k, v in request.items() if k != "optional"}
-            if isinstance(limit, str):
-                limit = {"access": limit}
-        return isinstance(limit, dict) and all(
-            k in limit and within(v, limit[k]) for k, v in request.items()
-        )
-    if isinstance(request, list):
-        return isinstance(limit, list) and all(x in limit for x in request)
-    return request == limit or (request == "read" and limit == "write")
-
-
-def checked_files(z):
-    names = z.namelist()
-    require(len(names) == len(set(names)), "Duplicate archive entry")
-    for n in names:
-        require(
-            n and not n.startswith("/") and "\\" not in n and ".." not in n.split("/"),
-            "Unsafe archive entry",
-        )
-    return set(names)
-
-
-def verify_packs(folder, policy, version):
-    approvals = yaml.safe_load(policy.read_bytes())
-    pins = {p["id"]: p for p in approvals["packs"]}
-    require(len(pins) == len(approvals["packs"]), "Duplicate pack approval")
-    seen = set()
-    for path in sorted(folder.glob("*.zip")):
-        with ZipFile(path) as z:
-            entries = checked_files(z)
-            [inventory] = [n for n in entries if n.endswith("/pack.yaml")]
-            raw = z.read(inventory)
-            doc = yaml.safe_load(raw)
-            ident = doc["id"]
-            require(
-                ident in pins and ident not in seen,
-                f"Unapproved or repeated pack {ident}",
-            )
-            seen.add(ident)
-            pin = pins[ident]
-            require(
-                doc["publisher"] == pin["publisher"]
-                and doc["version"] == version.split("-")[0],
-                f"Unexpected publisher or version for {ident}",
-            )
-            key = approvals["trusted_publishers"][pin["publisher"]]["ed25519"]
-            prefix = inventory[: -len("pack.yaml")]
-            Ed25519PublicKey.from_public_bytes(
-                base64.urlsafe_b64decode(key + "=")
-            ).verify(z.read(prefix + "pack.sig"), raw)
-            pin.update(version=doc["version"], sha256=digest(raw))
-            expected = {inventory, prefix + "pack.sig"}
-            for rel, sha in doc["files"].items():
-                data = z.read(prefix + rel)
-                require(digest(data) == sha, f"Modified {rel}")
-                expected.add(prefix + rel)
-                if rel.endswith("/tool.yaml"):
-                    tool = yaml.safe_load(data)
-                    require(
-                        within(
-                            tool.get("runtime", {}).get("requires", {}), pin["ceiling"]
-                        ),
-                        f"Permission approval required for {ident}/{rel}",
-                    )
-            if doc.get("ui"):
-                expected.update(["extension.vsixmanifest", "[Content_Types].xml"])
-                for rel, sha in doc["ui"].items():
-                    require(
-                        digest(z.read("extension/" + rel)) == sha, f"Modified UI {rel}"
-                    )
-                    expected.add("extension/" + rel)
-                report = json.loads(z.read("extension/scan.json"))
-                require(
-                    report["verdict"] == "pass"
-                    and report["ui"]
-                    == {k: v for k, v in doc["ui"].items() if k != "scan.json"},
-                    "Missing or stale UI review",
-                )
-            require(entries == expected, f"Unsigned or missing entries in {path.name}")
-    require(seen and seen == set(pins), "Official pack inventory mismatch")
-    return approvals
-
-
-def verify_ui(z, version):
-    checked_files(z)
-    revision = z.read("UI_COMMIT").decode().strip()
-    require(re.fullmatch("[0-9a-f]{40}", revision), "Invalid UI revision")
-    require(z.read("VERSION").decode().strip() == version, "Wrong UI version")
-    page = z.read("index.html")
-    require(
-        b'"gateway":true' in page and f'data-version="{version}"'.encode() in page,
-        "Expected connected Gateway UI",
-    )
-    for asset in (
-        "gateway-host.js",
-        "gateway-components.js",
-        "gateway-frame.js",
-        "gateway-layers.css",
-    ):
-        require(z.getinfo(asset).file_size, f"Empty UI asset {asset}")
-    require(
-        any(
-            re.fullmatch(r"nsh[.].+[.]wasm", n) and z.getinfo(n).file_size
-            for n in z.namelist()
-        ),
-        "Missing Native Shell runtime",
-    )
-    return revision
-
-
-def check_elf(path, machine):
-    with path.open("rb") as stream:
-        header = stream.read(20)
-    require(
-        header[:6] == b"\x7fELF\x02\x01"
-        and int.from_bytes(header[18:20], "little") == machine,
-        f"Invalid Linux binary {path}",
-    )
-
-
-def materialize(home, platform, version, policy):
+def materialize(home, platform, version):
     arch, machine = ARCH[platform]
     (home / "bin").mkdir(parents=True)
     for src, dst in [
@@ -185,19 +58,16 @@ def materialize(home, platform, version, policy):
             "Unexpected UI revision",
         )
         z.extractall(home / "ui")
-    approvals = verify_packs(home / "packs", policy, version)
-    (home / "site").mkdir()
-    (home / "site/packs.yaml").write_text(yaml.safe_dump(approvals))
     (home / "pack-tag.txt").write_text("v" + version + "\n")
     shutil.copyfile(HERE / "BUILD.json", home / "BUILD.json")
-    manifest = dict(
-        software_id="flexserv",
-        version=version,
-        installation_type="native",
-        platform=dict(sys_arch=platform),
-        executables={"gateway": "bin/flexserv-gateway", "fcs": "bin/fcs"},
-        build_id=home.name,
-    )
+    manifest = {
+        "software_id": "flexserv",
+        "version": version,
+        "installation_type": "native",
+        "platform": {"sys_arch": platform},
+        "executables": {"gateway": "bin/flexserv-gateway", "fcs": "bin/fcs"},
+        "build_id": home.name,
+    }
     (home / "installation.yaml").write_text(json.dumps(manifest, indent=2))
     (home / "integrity.json").write_text(
         json.dumps(
@@ -210,157 +80,382 @@ def materialize(home, platform, version, policy):
     )
 
 
+def metadata(path):
+    return read_json(path.read_bytes())
+
+
+def check_files(root, files):
+    for rel, sha in files.items():
+        path = root / rel
+        require(
+            path.resolve() == path and root in path.parents and ".." not in path.parts,
+            f"Invalid file path {rel}",
+        )
+        require(digest(path.read_bytes()) == sha, f"Corrupt file {rel}")
+
+
+def validate_home(home, parent, platform, trust):
+    require(
+        home.parent == parent and home.resolve(strict=True) == home,
+        f"Build outside {parent}",
+    )
+    manifest = metadata(home / "installation.yaml")
+    build = metadata(home / "BUILD.json")
+    require(
+        manifest["version"] == build["version"] == parent.name
+        and manifest["platform"]["sys_arch"] == platform
+        and manifest["build_id"] == home.name
+        and build["targets"].get(platform)
+        == {"architecture": ARCH[platform][0], "elf_machine": ARCH[platform][1]},
+        f"Incompatible build {home}",
+    )
+    files = metadata(home / "integrity.json")
+    entries = list(home.rglob("*"))
+    require(
+        not any(p.is_symlink() for p in entries)
+        and {str(p.relative_to(home)) for p in entries if p.is_file()}
+        == set(files) | {"integrity.json"},
+        "Installed file inventory mismatch",
+    )
+    check_files(home, files)
+    for target in ("flexserv-gateway", "fcs", "liball_smi_amd.so"):
+        path = home / "bin" / target
+        require(os.access(path, os.R_OK | os.X_OK), f"Inaccessible binary {target}")
+        check_elf(path, ARCH[platform][1])
+    authorize(home / "packs", trust, build)
+
+
+def site_inputs(args):
+    catalog = args.site_config.resolve(strict=True)
+    inputs = {"catalog": catalog}
+    data = read_yaml(catalog.read_bytes())
+    require(
+        set(data) == {"schema_version", "site"}
+        and data["schema_version"] == 6
+        and data["site"]["id"] == name(args.site),
+        "A matching v6 site is required",
+    )
+    site = data["site"]
+    if args.site_overrides:
+        inputs["overrides"] = args.site_overrides.resolve(strict=True)
+        overrides = read_yaml(inputs["overrides"].read_bytes())
+        require(
+            set(overrides) == {"schema_version", "site_id", "packs"}
+            and overrides["schema_version"] == 6
+            and overrides["site_id"] == args.site
+            and isinstance(overrides["packs"], dict)
+            and all(
+                isinstance(patch, dict)
+                and all(
+                    isinstance(patch.get(section, {}), dict)
+                    for section in ("variables", "resources", "connections", "policies")
+                )
+                for patch in overrides["packs"].values()
+            ),
+            "Invalid v6 overrides or site ID",
+        )
+    system = site["systems"].get(name(args.system))
+    require(system, f"Unknown system {args.system}")
+    targets = {}
+    roots = set()
+    for part in args.partitions.split(","):
+        profile = system["partitions"].get(name(part))
+        require(
+            profile
+            and profile.get("sys_arch") in ARCH
+            and part not in targets
+            and part not in ("catalog", "overrides"),
+            f"{part}: invalid partition, duplicate or unsupported architecture",
+        )
+        variables = {
+            **site.get("variables", {}),
+            **system.get("variables", {}),
+            **profile.get("variables", {}),
+        }
+        shared = Path(variables["flexserv_shared_resource_dir"])
+        private = variables["flexserv_user_resource_dir"]
+        require(
+            isinstance(private, str)
+            and re.fullmatch(
+                r"(?:HOST_EVAL\(\$[A-Za-z_][A-Za-z_0-9]*\)(?:/[^$]*)?|/[^$]+)", private
+            )
+            and not {"..", "."}.intersection(private.split("/"))
+            and private.rstrip("/") != str(shared),
+            f"{part}: invalid or shared private root",
+        )
+        require(
+            shared.is_absolute()
+            and shared != Path("/")
+            and not {"..", "."}.intersection(
+                variables["flexserv_shared_resource_dir"].split("/")
+            )
+            and shared.is_dir()
+            and not re.search(r"[;\r\n$]", str(shared))
+            and os.access(shared, os.W_OK | os.X_OK),
+            f"{part}: expected a writable absolute shared root",
+        )
+        roots.add(shared.resolve())
+        targets[part] = profile["sys_arch"]
+    require(len(roots) == 1, "Partitions must use the same shared root")
+    return roots.pop() / "software/flexserv", inputs, site["pack_trust"], targets
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sync_tree(root):
+    for p in sorted(root.rglob("*"), reverse=True):
+        if not p.is_symlink():
+            sync(p)
+    sync(root)
+    sync(root.parent)
+
+
 def switch(path, target):
     tmp = path.with_name(".next-" + uuid.uuid4().hex)
     tmp.symlink_to(target)
     tmp.replace(path)
+    sync(path.parent)
+
+
+def transaction(base, previous, new, created):
+    """Record the old selection before staging, including an absent first install."""
+    tmp = base / ".journal.tmp"
+    tmp.write_text(
+        json.dumps(
+            {
+                "previous": previous.name if previous else None,
+                "new": new.name,
+                "created": [str(h.relative_to(base)) for h in created],
+            }
+        )
+    )
+    sync(tmp)
+    tmp.replace(base / ".journal")
+    sync(base)
+
+
+def recover(base):
+    journal = base / ".journal"
+    data = metadata(journal)
+    active = base / ".active"
+    if data["previous"] is None:
+        active.unlink(missing_ok=True)
+        for item in ("systems", "bin"):
+            link = base / item
+            if link.is_symlink() and link.readlink() == Path(".active") / item:
+                link.unlink()
+        require(
+            not any(os.path.lexists(base / item) for item in ("systems", "bin")),
+            "Unable to restore absence",
+        )
+    else:
+        previous = base / ".snapshots" / name(data["previous"])
+        require(
+            previous.is_dir() and not previous.is_symlink(), "Missing previous snapshot"
+        )
+        switch(active, previous)
+        for item in ("systems", "bin"):
+            require(
+                (base / item).resolve(strict=True) == previous / item, "Recovery failed"
+            )
+        for path in (previous / "systems").rglob("*"):
+            if path.is_symlink():
+                path.resolve(strict=True)
+    sync(base)
+    for rel in data["created"]:
+        parts = Path(rel).parts
+        require(
+            len(parts) == 3
+            and parts[0] == "installations"
+            and re.fullmatch(VERSION, parts[1])
+            and re.fullmatch("[a-f0-9]{32}", parts[2]),
+            "Invalid journal build",
+        )
+        if (base / rel).exists():
+            shutil.rmtree(base / rel)
+    snapshot = base / ".snapshots" / name(data["new"])
+    if snapshot.exists():
+        shutil.rmtree(snapshot)
+    journal.unlink()
+    sync(base)
+
+
+def verify_selection(base, snapshot, expected):
+    require(
+        (base / "bin/flexserv-launch").resolve(strict=True)
+        == snapshot / "bin/flexserv-launch",
+        "Launcher switch failed",
+    )
+    for path, target in expected.items():
+        require(
+            (base / path.relative_to(snapshot)).resolve(strict=True) == target,
+            f"Selection check failed at {path}",
+        )
 
 
 def install(args):
-    catalog = args.site_config.resolve(strict=True)
-    data = yaml.safe_load(catalog.read_bytes())
-    require(data["schema_version"] == 5, "A v5 partition catalog is required")
-    [site] = [s for s in data["sites"] if s["site"] == name(args.site)]
-    system = site["systems"][name(args.system)]
-    shared = Path(system["flexserv_shared_resource_dir"])
-    require(
-        shared.is_absolute() and shared.is_dir() and os.access(shared, os.W_OK),
-        "Expected a writable absolute shared root",
-    )
-    require(
-        ";" not in str(shared), "Shared path cannot contain the pack list delimiter"
-    )
-    base = shared.resolve() / "software/flexserv"
-    targets = {}
-    for part in args.partitions.split(","):
-        profile = system["partitions"].get(name(part))
-        require(
-            profile and profile.get("sys_arch") in ARCH and part not in targets,
-            f"{part}: invalid partition, duplicate or unsupported architecture",
-        )
-        targets[part] = profile["sys_arch"]
-    config = args.fcs_site.resolve(strict=True)
-    for filename in ["site_config.yaml", "connections.yaml", "packs.yaml"]:
-        require(
-            isinstance(yaml.safe_load((config / filename).read_bytes()), dict),
-            f"Invalid {filename}",
-        )
-    policy = config / "packs.yaml"
-    version = name(
-        args.activate or json.loads((HERE / "BUILD.json").read_text())["version"]
-    )
+    base, inputs, trust, targets = site_inputs(args)
     require(not args.build_id or args.activate, "--build-id requires --activate")
     require(
         not args.make_default or args.activate, "--make-default requires --activate"
     )
-    if not args.activate:
-        for rel, sha in json.loads((HERE / "integrity.json").read_text()).items():
-            require(
-                digest((HERE / rel).read_bytes()) == sha,
-                f"Corrupt installer file {rel}",
-            )
     base.mkdir(parents=True, exist_ok=True)
+    require(base.resolve() == base, "Installation root cannot be a symlink")
     with (base / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        selections = base / "systems" / args.system
-        bindings = {"catalog": catalog, "site": config}
-        for key, path in bindings.items():
-            link = selections / key
-            require(
-                not os.path.lexists(link) or link.resolve() == path,
-                f"Keep persistent {key} at {link.resolve()}",
+        if (base / ".journal").exists():
+            recover(base)
+            raise ValueError(
+                "Recovered the interrupted operation. Review and rerun the command."
             )
-        changes = {}
-        created = []
+        digests = {p: digest(p.read_bytes()) for p in inputs.values()}
+        require(
+            site_inputs(args) == (base, inputs, trust, targets),
+            "Site configuration changed",
+        )
+        active = base / ".active"
+        snapshots = base / ".snapshots"
+        snapshots.mkdir(exist_ok=True)
+        previous = active.resolve(strict=True) if active.is_symlink() else None
+        require(
+            not snapshots.is_symlink()
+            and (
+                not os.path.lexists(active) or previous and previous.parent == snapshots
+            ),
+            "Invalid selection root",
+        )
+        for item in ("systems", "bin"):
+            link = base / item
+            require(
+                (
+                    previous
+                    and link.is_symlink()
+                    and link.readlink() == Path(".active") / item
+                )
+                or (not previous and not os.path.lexists(link)),
+                f"Unexpected selection tree {link}",
+            )
+        version = args.activate or metadata(HERE / "BUILD.json")["version"]
+        require(re.fullmatch(VERSION, version), "Invalid version")
+        parent = base / "installations" / version
+        require(parent.resolve() == parent, "Linked installations tree")
         builds = {}
-        previous = {}
+        if not args.activate:
+            files = metadata(HERE / "integrity.json")
+            required = {"BUILD.json", "flexserv-launch", "flexserv-ui.zip"}
+            required.update(
+                str(p.relative_to(HERE))
+                for d in ("app", "bin", "scripts", "packs")
+                for p in (HERE / d).rglob("*")
+                if p.is_file()
+            )
+            require(required <= files.keys(), "Incomplete installer inventory")
+            check_files(HERE, files)
+            builds = {
+                platform: parent / uuid.uuid4().hex
+                for platform in set(targets.values())
+            }
+            with ZipFile(HERE / "flexserv-ui.zip") as z:
+                unpacked = sum(i.file_size for i in z.infolist())
+            size = unpacked + sum((HERE / file).stat().st_size for file in files)
+            require(
+                shutil.disk_usage(base).free >= size * len(builds),
+                "Insufficient free space",
+            )
+        else:
+            require(previous is not None, "No installed builds")
+        new = snapshots / uuid.uuid4().hex
+        transaction(base, previous, new, builds.values())
         try:
+            if previous:
+                shutil.copytree(previous, new, symlinks=True)
+            else:
+                (new / "bin").mkdir(parents=True)
+                (new / "systems").mkdir()
+            system = new / "systems" / args.system
+            system.mkdir(exist_ok=True)
+            expected = {}
+            for key in ("catalog", "overrides"):
+                link = system / key
+                if key in inputs:
+                    require(
+                        not link.is_symlink() or link.resolve() == inputs[key],
+                        f"Keep persistent {key} at {link.resolve()}",
+                    )
+                    switch(link, inputs[key])
+                    expected[link] = inputs[key]
+                else:
+                    require(
+                        not os.path.lexists(link),
+                        "Existing site overrides must be supplied",
+                    )
+            if not args.activate:
+                launcher = new / "bin/flexserv-launch"
+                shutil.copyfile(HERE / "flexserv-launch", launcher)
+                launcher.chmod(0o755)
             for part, platform in targets.items():
-                folder = selections / part
+                folder = system / part
                 selected = folder / "versions" / version
                 current = folder / "current"
-                parent = base / "installations" / version
-                if args.activate:
-                    home = (
-                        parent / name(args.build_id) if args.build_id else selected
-                    ).resolve(strict=True)
-                    require(
-                        home.parent == parent, f"{part}: build outside version tree"
-                    )
-                    meta = json.loads((home / "installation.yaml").read_text())
-                    require(
-                        meta["version"] == version
-                        and meta["platform"]["sys_arch"] == platform
-                        and meta["build_id"] == home.name,
-                        f"{part}: incompatible build",
-                    )
-                    for rel, sha in json.loads(
-                        (home / "integrity.json").read_text()
-                    ).items():
-                        require(
-                            digest((home / rel).read_bytes()) == sha,
-                            f"{part}: damaged {rel}",
-                        )
-                    require(
-                        verify_packs(home / "packs", policy, version)
-                        == yaml.safe_load((home / "site/packs.yaml").read_bytes()),
-                        "Approval policy changed",
-                    )
-                else:
-                    if platform not in builds:
-                        home = parent / uuid.uuid4().hex
-                        created.append(home)
-                        try:
-                            materialize(home, platform, version, policy)
-                        except Exception as error:
-                            raise ValueError(
-                                f"{part}: {type(error).__name__}: {error}"
-                            ) from error
-                        builds[platform] = home
-                    home = builds[platform]
+                selected.parent.mkdir(parents=True, exist_ok=True)
                 for link in (selected, current):
                     require(
                         not os.path.lexists(link)
                         or (link.is_symlink() and link.is_dir()),
                         f"{part}: invalid selection {link}",
                     )
-                if args.activate or not selected.is_symlink():
-                    changes[selected] = home
-                if not current.is_symlink() or (
-                    args.activate
-                    and (
-                        not args.build_id
-                        or args.make_default
-                        or current.resolve().parent == parent
-                    )
-                ):
-                    changes[current] = home
-                print(f"{part}: {home}")
-            # Only after all checks have passed may selections become visible.
-            for key, path in bindings.items():
-                if not (selections / key).is_symlink():
-                    changes[selections / key] = path
-            launcher = base / "bin/flexserv-launch"
-            if not args.activate:
-                launcher.parent.mkdir(exist_ok=True)
-                tmp = launcher.with_suffix(".new")
-                shutil.copyfile(HERE / "flexserv-launch", tmp)
-                tmp.chmod(0o755)
-                tmp.replace(launcher)
-            for link, home in changes.items():
-                link.parent.mkdir(parents=True, exist_ok=True)
-                previous[link] = link.readlink() if link.is_symlink() else None
-                switch(link, home)
-        except BaseException:
-            for link, old in reversed(list(previous.items())):
-                if old is None:
-                    link.unlink(missing_ok=True)
+                try:
+                    if args.activate:
+                        home = (
+                            parent / name(args.build_id) if args.build_id else selected
+                        ).resolve(strict=True)
+                    else:
+                        home = builds[platform]
+                        if not home.exists():
+                            materialize(home, platform, version)
+                            sync_tree(home)
+                    validate_home(home, parent, platform, trust)
+                except Exception as error:
+                    raise ValueError(
+                        f"{part}: {type(error).__name__}: {error}"
+                    ) from error
+                original = selected.resolve() if selected.is_symlink() else None
+                default = current.resolve() if current.is_symlink() else None
+                if args.activate or not original:
+                    switch(selected, home)
+                    original_target = home
                 else:
-                    switch(link, old)
-            for home in created:
-                if home.exists():
-                    shutil.rmtree(home)
+                    original_target = original
+                if not default or (
+                    args.activate
+                    and (not args.build_id or args.make_default or default == original)
+                ):
+                    switch(current, home)
+                    default = home
+                expected[selected] = original_target
+                expected[current] = default
+                print(f"{part}: {home}")
+            require(
+                all(digest(p.read_bytes()) == sha for p, sha in digests.items()),
+                "Site configuration changed",
+            )
+            sync_tree(new)
+            if not previous:
+                for item in ("systems", "bin"):
+                    (base / item).symlink_to(Path(".active") / item)
+            switch(active, new)
+            verify_selection(base, new, expected)
+        except BaseException:
+            recover(base)
             raise
+        (base / ".journal").unlink()
+        sync(base)
     print(
         "Offline checks passed. Compute-node libraries and drivers are checked at runtime."
     )
@@ -368,14 +463,15 @@ def install(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("site-config", "site", "system", "partitions", "fcs-site"):
-        parser.add_argument(
-            "--" + option,
-            required=True,
-            type=Path if option in ("site-config", "fcs-site") else str,
-        )
+    parser.add_argument("--site-config", type=Path, required=True)
+    parser.add_argument("--site-overrides", type=Path)
+    for option in ("site", "system", "partitions"):
+        parser.add_argument("--" + option, required=True)
     parser.add_argument("--activate", metavar="VERSION")
     parser.add_argument("--build-id")
     parser.add_argument("--make-default", action="store_true")
     os.umask(0o022)
-    install(parser.parse_args())
+    try:
+        install(parser.parse_args())
+    except (KeyError, ValueError, OSError) as error:
+        parser.error(str(error))

@@ -57,6 +57,10 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y python3-yaml python3-cryptography
+      - name: Verify offline assembly and recovery with test inputs
+        run: |
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_site_install.py'
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_release_candidate.py'
       - run: /usr/bin/python3 scripts/site_bundle.py build
         env:
           GH_TOKEN: ${{ secrets.FLEXSERV_SOURCE_TOKEN }}
@@ -124,4 +128,5 @@ jobs:
           path: dist
       - run: python3 scripts/release_candidate.py publish
         env:
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
           GH_TOKEN: ${{ github.token }}

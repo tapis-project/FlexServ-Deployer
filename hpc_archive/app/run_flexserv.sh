@@ -9,12 +9,15 @@ fi
 if [[ ${1:-} == --help ]]; then
     echo 'Usage: run_flexserv.sh [--enable-https] [--trust-remote-code] [--control-plane-only]'
     echo 'Runs Gateway on the first Slurm node and one FCS on every allocated node.'
-    echo 'Set FLEXSERV_SITE_CONFIG_FILE, FLEXSERV_SITE_ID, FLEXSERV_SYSTEM_ID and FLEXSERV_FCS_SITE_DIR.'
+    echo 'Set FLEXSERV_SHARED_RESOURCE_DIR, FLEXSERV_SITE_ID and FLEXSERV_SYSTEM_ID.'
     echo 'Public HTTP is the default; internal Gateway/FCS mutual TLS is always enabled.'
     exit 0
 fi
-source "$FLEXSERV_JOB_DIR/scripts/install.sh"
-if [[ -n ${FLEXSERV_HOME:-} ]]; then source "$FLEXSERV_JOB_DIR/scripts/start-installed.sh"; fi
+if [[ -n ${FLEXSERV_HOME:-} ]]; then
+    source "$FLEXSERV_JOB_DIR/scripts/start-installed.sh"
+else
+    source "$FLEXSERV_JOB_DIR/scripts/install.sh"
+fi
 source "$FLEXSERV_JOB_DIR/scripts/launch-flexserv.sh"
 if [[ ${1:-} == --fcs-worker ]]; then
     fcs_worker "$FLEXSERV_JOB_DIR" "${2:?Missing runtime directory}"

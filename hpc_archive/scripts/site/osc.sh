@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # OSC uses Open OnDemand HTTPS termination; no SSH tunnel or container is required.
 get_host_type() { printf '%s\n' "${HOST_TYPE:-${SLURM_CLUSTER_NAME:-osc}}"; }
-get_flexserv_venv_root() { printf '%s\n' "$HOME/tapis-app/flexserv/virt_envs"; }
 concrete_setup_environment() { load_tap_functions; }
 concrete_setup_random_token() { RAND_TOKEN=${RAND_TOKEN:-$(secure_random_hex)}; export RAND_TOKEN; }
 concrete_setup_login_port() { :; }

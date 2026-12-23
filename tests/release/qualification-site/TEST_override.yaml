@@ -1,0 +1,7 @@
+schema_version: 6
+site_id: TEST
+packs:
+  io.flexserv.model:
+    policies:
+      downloads:
+        max_calls: 32

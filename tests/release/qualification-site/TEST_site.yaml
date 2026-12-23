@@ -1,0 +1,99 @@
+# Test-only site. Replace the scratch directory and architecture in the smoke test.
+schema_version: 6
+site:
+  id: TEST
+  variables: {}
+  systems:
+    CPU:
+      variables:
+        flexserv_shared_resource_dir: "TEST_ROOT/shared"
+        flexserv_user_resource_dir: "TEST_ROOT/user"
+      partitions:
+        normal:
+          partition_type: dev
+          cpu_mem_gb: 64
+          cpu_count_per_node: 1
+          cpu_cores_per_cpu: 8
+          cpu_cores_per_node: 8
+          gpu_count_per_node: 0
+          gpu_model: null
+          gpu_vendor: null
+          gpu_arch_family: null
+          gpu_arch_target: null
+          gpu_vram_gb: 0
+          sys_arch: TEST_ARCH
+          min_nodes: 1
+          max_nodes: 2
+          assoc_cores_per_node: 8
+          assoc_gpus_per_node: 0
+          max_job_duration_hours: 0.5
+          max_nodes_per_user: null
+          max_jobs_per_user: null
+          max_submit: null
+          charge_rate_su_per_node_hour: 0
+  pack_trust:
+    approval: digest
+    trusted_publishers:
+      TACC:
+        ed25519: OfC_Tc1E18qwS4lHDtWwccV8Ba2Fe2qP8Cg-H1TEU30
+    approved_packs: []
+  policies: {}
+  connections:
+    connections:
+      tapis:
+        protocol: rest
+        base_url: {from_token: iss}
+        allow: ["https://*.tapis.io/v3/"]
+        methods: [GET, HEAD, POST, PUT, PATCH, DELETE]
+        delegation:
+          headers: [x-tapis-token]
+          secret-keys: [tapis.access_token]
+          locations: [headers, body]
+          scopes: ["https://*.tapis.io/v3/"]
+        redirects: none
+      hf:
+        protocol: rest
+        base_url: https://huggingface.co
+        allow:
+          - https://huggingface.co/
+          - {url: "https://*.hf.co/", recursive: true}
+        methods: [GET]
+        redirects: allowed
+        # A model file is streamed in ranges of response_bytes; each range must finish in total_seconds.
+        limits: {response_bytes: 256MiB, total_seconds: 3600}
+      deployment_health:
+        protocol: rest
+        base_url: https://qualification.example
+        allow: [https://qualification.example/health]
+        methods: [GET]
+        redirects: none
+      recipes:
+        protocol: rest
+        base_url: https://raw.githubusercontent.com
+        allow: [https://raw.githubusercontent.com/tapis-project/vllm-recipes/]
+        methods: [GET]
+        redirects: none
+  resources:
+    sets:
+      programs:
+        kind: programs
+        description: Programs used by the Tapis SSH credential fixture.
+        value:
+          ssh_keygen: /usr/bin/ssh-keygen
+          vllm: /opt/qualification/bin/vllm
+      model_store:
+        kind: paths
+        description: Shared model directory for qualification.
+        value: ['TEST_ROOT/shared/models/**']
+      system_ro:
+        kind: paths
+        description: Read-only base filesystem for fixture launch policy.
+        value: ['/opt/qualification/rootfs/**']
+      private_models:
+        kind: paths
+        description: Private model pool for pack qualification.
+        value: ['TEST_ROOT/user/models/**']
+      public_models:
+        kind: paths
+        description: Public model pool for pack qualification.
+        value: ['TEST_ROOT/shared/models/**']

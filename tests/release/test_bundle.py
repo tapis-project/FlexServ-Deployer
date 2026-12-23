@@ -91,10 +91,6 @@ class Bundle(unittest.TestCase):
         self.assertIn('--control-plane-only',output)
 
     def test_site_paths_and_no_source_side_effects(self):
-        for host,expected in [('vista','/work/projects/aci/cic/apps/flexserv/virt_envs'),('dgx','/opt/share/virt_envs'),('horizon',str(Path.home()/'tapis-app/flexserv/virt_envs'))]:
-            command='source "$1"; HOST_TYPE="$2"; get_flexserv_venv_root'
-            output=subprocess.check_output(['bash','-c',command,'test',str(ROOT/'hpc_archive/scripts/site/tacc.sh'),host],text=True)
-            self.assertEqual(output.strip(),expected)
         for path in (ROOT/'hpc_archive/scripts').glob('*.sh'):
             result=subprocess.run(['bash','-c','set -euo pipefail; source "$1"','test',str(path)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
@@ -211,19 +207,17 @@ class Bundle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);(root/'bin').mkdir();(root/'runtime/pack').mkdir(parents=True)
             (root/'scripts').mkdir();shutil.copyfile(ROOT/'hpc_archive/scripts/host-request.jq',root/'scripts/host-request.jq')
-            (root/'site').mkdir()
-            for file in ['site_config.yaml','connections.yaml','packs.yaml']:
-                (root/'site'/file).write_text('{}')
+            (root/'site.yaml').write_text("schema_version: 6")
             (root/'runtime/run-fixture').mkdir()
             (root/'runtime/run-fixture/job-launch.json').write_text('{"tls_dir":"/tls","fcs_port":18200}')
             (root/'runtime/packs.json').write_text('{"packs":[{"path":"/test.zip","checksums_sha256":"abc"}]}')
             (root/'runtime/pack/checksums.sha256').write_text('fixture')
             server=root/'bin/fcs-amd64.bin'
-            server.write_text('#!/usr/bin/env bash\nif [[ "$1 $2" == "host prepare" ]]; then cp -- "$3" "$TRACE"; echo "{}"; else printf "%s" "$FLEXSERV_TRUST_REMOTE_CODE" > "$TRACE.env"; fi\n');server.chmod(0o700)
+            server.write_text('#!/usr/bin/env bash\nprintf "%s" "$FLEXSERV_JOB_CONTEXT" > "$TRACE"; printf "%s" "$FLEXSERV_TRUST_REMOTE_CODE" > "$TRACE.env"\n');server.chmod(0o700)
             private=str(root/'private space "quoted"')
             command='source "$1"; source "$2"; select_arch(){ ARCH=amd64; }; node_ipv4_addresses(){ echo 192.0.2.1; }; fcs_worker "$3" "$3/runtime/run-fixture"'
             result=subprocess.run(['bash','-euc',command,'test',str(ROOT/'hpc_archive/scripts/install.sh'),str(ROOT/'hpc_archive/scripts/launch-flexserv.sh'),str(root)],
-                env=dict(os.environ,FLEXSERV_JOB_SITE=str(root/'site'),SLURM_PROCID='0',SLURMD_NODENAME='fixture',FLEXSERV_PREPARE_BACKENDS='1',
+                env=dict(os.environ,FLEXSERV_SITE_CONFIG_FILE=str(root/'site.yaml'),SLURM_PROCID='0',SLURMD_NODENAME='fixture',FLEXSERV_PREPARE_BACKENDS='1',
                     FLEXSERV_VENV_ROOT=str(root/'venvs'),FLEXSERV_VLLM_VENV_PATH=str(root/'venvs/vllm'),
                     PRI_MODEL_REPO=private,PUB_MODEL_REPO=str(root/'public'),MCP_PRINCIPAL='fixture',HARDWARE_ENV='fixture',
                     FLEXSERV_ACCELERATOR_BACKEND='cuda',FLEXSERV_GPU_DEVICES='0,1',FLEXSERV_SERVICE_PORT_START='18000',FLEXSERV_SERVICE_PORT_END='18100',

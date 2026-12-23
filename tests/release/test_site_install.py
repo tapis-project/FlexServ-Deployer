@@ -4,10 +4,10 @@ import argparse
 import base64
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "site_release"))
 import install
+import verified
 
 
 class Site(unittest.TestCase):
@@ -28,8 +29,6 @@ class Site(unittest.TestCase):
         self.system = self.base / "systems/cluster"
         for folder in ["scripts", "app", "bin", "packs", "policy"]:
             (root / folder).mkdir()
-        for filename in ("site_config.yaml", "connections.yaml"):
-            (root / "policy" / filename).write_text("{}")
         (root / "flexserv-launch").write_text("test")
         (root / "integrity.json").write_text("{}")
         for arch, machine in install.ARCH.values():
@@ -49,11 +48,14 @@ class Site(unittest.TestCase):
             .decode()
             .rstrip("=")
         )
-        policy = {
-            "trusted_publishers": {"site": {"ed25519": pub}},
-            "packs": [dict(id="test", publisher="site", ceiling={"host": "read"})],
+        self.publishers = {
+            "TACC": {
+                "ed25519": pub,
+                "namespaces": ["io.flexserv.*", "io.tapis"],
+                "ceiling": {"host": "read"},
+            }
         }
-        (root / "policy/packs.yaml").write_text(yaml.safe_dump(policy))
+        self.trust = {"trusted_publishers": self.publishers, "approved_packs": []}
         self.release("2.0.0")
         partitions = {
             k: {"sys_arch": a}
@@ -62,21 +64,28 @@ class Site(unittest.TestCase):
                 ["linux_x86_64", "linux_aarch64", "linux_x86_64"],
             )
         }
-        system = dict(flexserv_shared_resource_dir=str(root), partitions=partitions)
-        (root / "catalog").write_text(
-            yaml.safe_dump(
-                dict(
-                    schema_version=5,
-                    sites=[dict(site="lab", systems=dict(cluster=system))],
-                )
-            )
-        )
+        system = {
+            "variables": {
+                "flexserv_shared_resource_dir": str(root),
+                "flexserv_user_resource_dir": str(root / "user"),
+            },
+            "partitions": partitions,
+        }
+        self.catalog = {
+            "schema_version": 6,
+            "site": {
+                "id": "lab",
+                "systems": {"cluster": system},
+                "pack_trust": self.trust,
+            },
+        }
+        self.write_site()
         self.args = argparse.Namespace(
             site_config=root / "catalog",
             site="lab",
             system="cluster",
             partitions="cpu,arm",
-            fcs_site=root / "policy",
+            site_overrides=None,
             activate=None,
             build_id=None,
             make_default=False,
@@ -89,9 +98,28 @@ class Site(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def release(self, v, required="read"):
+    def write_site(self):
+        (self.root / "catalog").write_text(yaml.safe_dump(self.catalog))
+
+    def seal(self):
         r = self.root
-        (r / "BUILD.json").write_text(json.dumps(dict(version=v, ui_commit="a" * 40)))
+        files = [
+            p
+            for d in ("app", "bin", "scripts", "packs")
+            for p in (r / d).rglob("*")
+            if p.is_file()
+        ]
+        files += [
+            r / item for item in ("BUILD.json", "flexserv-ui.zip", "flexserv-launch")
+        ]
+        (r / "integrity.json").write_text(
+            json.dumps(
+                {str(p.relative_to(r)): install.digest(p.read_bytes()) for p in files}
+            )
+        )
+
+    def release(self, v, required="read", *, approve=True, changed=False):
+        r = self.root
         with ZipFile(r / "flexserv-ui.zip", "w") as z:
             z.writestr("VERSION", v)
             z.writestr("UI_COMMIT", "a" * 40)
@@ -104,21 +132,57 @@ class Site(unittest.TestCase):
                 "nsh.test.wasm",
             ):
                 z.writestr(asset, "test")
-        with ZipFile(r / "packs/test.zip", "w") as z:
-            data = yaml.safe_dump(
-                dict(runtime=dict(requires=dict(host=required)))
-            ).encode()
-            raw = yaml.safe_dump(
-                dict(
-                    id="test",
-                    version=v,
-                    publisher="site",
-                    files={"demo/tool.yaml": install.digest(data)},
+        for ident in sorted(verified.OFFICIAL_IDS):
+            base = ident.replace(".", "/") + "/"
+            with ZipFile(r / f"packs/{ident}.zip", "w") as z:
+                data = yaml.safe_dump(
+                    {"runtime": {"requires": {"host": required}}}
+                ).encode()
+                settings = (
+                    b"variables: {workers: 8}"
+                    if changed and ident == "io.flexserv.model"
+                    else b"variables: {workers: 4}"
                 )
-            ).encode()
-            z.writestr("test/pack.yaml", raw)
-            z.writestr("test/pack.sig", self.key.sign(raw))
-            z.writestr("test/demo/tool.yaml", data)
+                raw = yaml.safe_dump(
+                    {
+                        "apiVersion": "fcs.flexserv.tacc/v2",
+                        "kind": "Pack",
+                        "id": ident,
+                        "version": v.split("-")[0],
+                        "publisher": "TACC",
+                        "files": {
+                            "demo/toolset.yaml": install.digest(data),
+                            "settings.yaml": install.digest(settings),
+                        },
+                    }
+                ).encode()
+                z.writestr(base + "pack.yaml", raw)
+                z.writestr(base + "pack.sig", self.key.sign(raw))
+                z.writestr(base + "demo/toolset.yaml", data)
+                z.writestr(base + "settings.yaml", settings)
+        self.packs = verified.inventory(r / "packs", self.publishers, v)
+        (r / "BUILD.json").write_text(
+            json.dumps(
+                {
+                    "version": v,
+                    "ui_commit": "a" * 40,
+                    "targets": {
+                        platform: {"architecture": a, "elf_machine": m}
+                        for platform, (a, m) in install.ARCH.items()
+                    },
+                    "packs": self.packs,
+                }
+            )
+        )
+        if approve:
+            for record in self.packs.values():
+                pin = {k: record[k] for k in ["id", "version", "publisher", "sha256"]}
+                pin["ceiling"] = {"host": "read"}
+                if pin not in self.trust["approved_packs"]:
+                    self.trust["approved_packs"].append(pin)
+            if hasattr(self, "catalog"):
+                self.write_site()
+        self.seal()
 
     def test_offline_upgrade_replacement_activation_and_rollback(self):
         install.install(self.args)
@@ -160,6 +224,7 @@ class Site(unittest.TestCase):
         before = {p: p.readlink() for p in self.system.rglob("*") if p.is_symlink()}
         self.release("2.1.0")
         (self.root / "bin/flexserv-fcs-linux-arm64").write_bytes(b"wrong")
+        self.seal()
         with self.assertRaisesRegex(ValueError, "binary"):
             install.install(self.args)
         self.assertEqual(
@@ -172,3 +237,295 @@ class Site(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Permission"):
             install.install(self.args)
         self.assertFalse(self.system.exists())
+
+    def test_digest_changes_and_withdrawal_during_rollback(self):
+        self.args.partitions = "cpu"
+        self.args.site_overrides = self.root / "extra.yaml"
+        self.args.site_overrides.write_text(
+            "schema_version: 6\nsite_id: lab\npacks: {}\n"
+        )
+        before = (
+            self.args.site_config.read_bytes(),
+            self.args.site_overrides.read_bytes(),
+        )
+        install.install(self.args)
+        current = self.system / "cpu/current"
+        old = current.resolve()
+        self.release("2.0.0-alpha1", approve=False)
+        install.install(self.args)
+        self.release("2.0.0-alpha2", changed=True, approve=False)
+        with self.assertRaisesRegex(ValueError, "Exact approval"):
+            install.install(self.args)
+        self.assertEqual(
+            before,
+            (self.args.site_config.read_bytes(), self.args.site_overrides.read_bytes()),
+        )
+        self.assertFalse((old / "site").exists())
+        self.assertEqual(old, current.resolve())
+        self.release("2.0.0-alpha2", changed=True)
+        self.assertEqual(8, len(self.trust["approved_packs"]))
+        install.install(self.args)
+        for version in ["2.0.0-alpha2", "2.0.0", "2.0.0-alpha2"]:
+            self.args.activate = version
+            install.install(self.args)
+            self.assertEqual(version, current.resolve().parent.name)
+        approved = self.trust["approved_packs"]
+        approved.remove(next(p for p in approved if p["id"] == "io.flexserv.model"))
+        self.write_site()
+        self.args.activate = "2.0.0"
+        with self.assertRaisesRegex(ValueError, "Exact approval"):
+            install.install(self.args)
+        self.assertEqual("2.0.0-alpha2", current.resolve().parent.name)
+
+    def test_publisher_requires_scope_and_respects_exact_pins(self):
+        self.args.partitions = "cpu"
+        self.trust["approval"] = "publisher"
+        self.trust["approved_packs"] = []
+        self.write_site()
+        install.install(self.args)
+        self.release("2.1.0", changed=True, approve=False)
+        install.install(self.args)
+        self.trust["approved_packs"].append(
+            {
+                "id": "io.flexserv.model",
+                "publisher": "TACC",
+                "version": "2.0.0",
+                "sha256": "0" * 64,
+                "ceiling": {},
+            }
+        )
+        self.write_site()
+        with self.assertRaisesRegex(ValueError, "Exact approval"):
+            install.install(self.args)
+        self.trust["approved_packs"] = []
+        self.publishers["TACC"]["namespaces"] = ["io.flexserv.*", "io.tapis.extra"]
+        self.write_site()
+        with self.assertRaisesRegex(ValueError, "Namespace approval"):
+            install.install(self.args)
+
+    def test_interrupted_switch_restores_previous_snapshot(self):
+        import fcntl
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        install.install(self.args)
+        old = (self.base / ".active").resolve()
+        self.release("2.1.0")
+        install.install(self.args)
+        original = (self.base / ".active").resolve()
+        self.args.activate = "2.1.0"
+        started = threading.Event()
+
+        def reader():
+            with (self.base / ".lock").open() as lock:
+                started.set()
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                return [
+                    (self.system / part / "current").resolve().parent.name
+                    for part in ("cpu", "arm")
+                ]
+
+        def fault(*_):
+            nonlocal future
+            future = pool.submit(reader)
+            self.assertTrue(started.wait(5))
+            self.assertFalse(future.done())
+            raise RuntimeError("activation interrupted")
+
+        future = None
+        with (
+            ThreadPoolExecutor() as pool,
+            patch.object(install, "verify_selection", side_effect=fault),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "activation interrupted"):
+                install.install(self.args)
+            self.assertEqual(future.result(timeout=5), ["2.0.0", "2.0.0"])
+        self.assertTrue(old.exists())
+        self.assertEqual((self.base / ".active").resolve(), original)
+        with (
+            patch.object(
+                install, "verify_selection", side_effect=RuntimeError("crash")
+            ),
+            patch.object(
+                install, "recover", side_effect=RuntimeError("restart required")
+            ),
+            self.assertRaisesRegex(RuntimeError, "restart required"),
+        ):
+            install.install(self.args)
+        self.assertTrue((self.base / ".journal").exists())
+        with self.assertRaisesRegex(ValueError, "Recovered"):
+            install.install(self.args)
+        self.assertEqual((self.base / ".active").resolve(), original)
+        self.assertFalse((self.base / ".journal").exists())
+
+    def test_no_residue_after_first_switch_failure_and_invalid_inputs(self):
+        with (
+            patch.object(
+                install, "verify_selection", side_effect=ValueError("post-switch")
+            ),
+            self.assertRaisesRegex(ValueError, "post-switch"),
+        ):
+            install.install(self.args)
+        for path in ("systems", "bin", ".active", ".journal"):
+            self.assertFalse(os.path.lexists(self.base / path))
+        self.assertFalse(list((self.base / "installations/2.0.0").glob("*")))
+        with (
+            patch.object(
+                install.shutil, "disk_usage", return_value=argparse.Namespace(free=0)
+            ),
+            self.assertRaisesRegex(ValueError, "free space"),
+        ):
+            install.install(self.args)
+        self.args.partitions = "cpu,cpu"
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            install.install(self.args)
+        self.args.site_config.write_text("schema_version: 6\nschema_version: 6\n")
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            install.install(self.args)
+
+    def test_nondefault_replacement_and_shared_build(self):
+        self.args.partitions = "cpu,other"
+        install.install(self.args)
+        current = self.system / "cpu/current"
+        default = current.resolve()
+        self.assertEqual(default, (self.system / "other/current").resolve())
+        self.release("2.1.0")
+        install.install(self.args)
+        link = self.system / "cpu/versions/2.1.0"
+        old = link.resolve()
+        self.args.partitions = "cpu"
+        install.install(self.args)
+        [replacement] = set(old.parent.iterdir()) - {old}
+        self.args.activate = "2.1.0"
+        self.args.build_id = replacement.name
+        install.install(self.args)
+        self.assertEqual(current.resolve(), default)
+        self.assertEqual(link.resolve(), replacement)
+        self.assertEqual((self.system / "other/versions/2.1.0").resolve(), old)
+
+    def test_substituted_archive_and_signed_settings_tamper(self):
+        path = self.root / "packs/io.flexserv.model.zip"
+        with ZipFile(path, "a") as z:
+            z.comment = b"repacked"
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "release inventory mismatch"):
+            install.install(self.args)
+        with ZipFile(path) as z:
+            members = {n: z.read(n) for n in z.namelist()}
+        with ZipFile(path, "w") as z:
+            for name, data in members.items():
+                z.writestr(
+                    name, b"variables: {}" if name.endswith("settings.yaml") else data
+                )
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "Modified settings.yaml"):
+            install.install(self.args)
+
+    def test_local_assembly_verifies_both_archives_and_installs(self):
+        import shutil
+
+        repo = Path(__file__).resolve().parents[2]
+        sys.path.insert(0, str(repo / "scripts"))
+        self.addCleanup(sys.path.remove, str(repo / "scripts"))
+        from download_component_releases import COMPONENTS
+        from rehearse_site_bundle import rehearse
+
+        inputs = self.root / "components"
+        out = self.root / "rehearsal"
+        version = "2.0.0"
+        for component, (repository, _) in COMPONENTS.items():
+            folder = inputs / component
+            folder.mkdir(parents=True)
+            info = {
+                "version": version,
+                "commit": "f" * 40,
+                "repository": repository,
+                "run": "123",
+            }
+            (folder / "release.json").write_text(json.dumps(info))
+            if component == "pack":
+                records = {}
+                for pack in self.packs.values():
+                    name = pack["archive"]
+                    records[name] = {
+                        key: pack[key] for key in ("id", "version", "publisher")
+                    }
+                    shutil.copyfile(self.root / "packs" / name, folder / name)
+                    (folder / (name + ".sha256")).write_text(
+                        f"{pack['zip_sha256']}  {name}\n"
+                    )
+                (folder / "pack-source.json").write_text(
+                    json.dumps(dict(**info, packs=records))
+                )
+            else:
+                for path in (self.root / "bin").iterdir():
+                    if path.name.startswith("flexserv-gateway") == (
+                        component == "gateway"
+                    ):
+                        shutil.copyfile(path, folder / path.name)
+                if component == "gateway":
+                    shutil.copyfile(
+                        self.root / "flexserv-ui.zip", folder / "flexserv-ui.zip"
+                    )
+            lines = [
+                f"{install.digest(p.read_bytes())}  {p.name}\n"
+                for p in folder.iterdir()
+            ]
+            (folder / "release-assets.sha256").write_text("".join(lines))
+        pub = self.publishers["TACC"]["ed25519"]
+        cwd = Path.cwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(repo)
+        rehearse(inputs, version, out, pub, "a" * 40)
+        record = install.metadata(out / "rehearsal.json")
+        self.assertTrue(record["rehearsal"])
+        self.assertEqual(len(record["archives"]), 2)
+        self.assertEqual(len(record["packs"]), 7)
+        extracted = self.root / "extracted"
+        with ZipFile(out / "FlexServ-install.zip") as z:
+            self.assertNotIn("examples/packs.yaml", z.namelist())
+            self.assertFalse(any(n.endswith(".yaml") for n in z.namelist()))
+            z.extractall(extracted)
+        with ZipFile(out / "Tapis-FlexServ.zip") as z:
+            self.assertEqual(
+                {"tapisjob.manifest", "app/run_flexserv.sh"}, set(z.namelist())
+            )
+            self.assertTrue(
+                z.getinfo("app/run_flexserv.sh").external_attr >> 16 & 0o111
+            )
+        with patch.object(install, "HERE", extracted):
+            install.install(self.args)
+        (inputs / "gateway/flexserv-ui.zip").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            rehearse(inputs, version, self.root / "bad", pub, "a" * 40)
+
+    def test_duplicate_ids_bad_signatures_and_missing_ui_report(self):
+        import shutil
+
+        path = self.root / "packs/io.flexserv.model.zip"
+        extra = path.with_name("different.zip")
+        shutil.copyfile(path, extra)
+        with self.assertRaisesRegex(ValueError, "Repeated pack"):
+            verified.inventory(path.parent, self.publishers, "2.0.0")
+        extra.unlink()
+        with ZipFile(path) as z:
+            members = {name: z.read(name) for name in z.namelist()}
+        prefix = "io/flexserv/model/"
+        with ZipFile(path, "w") as z:
+            for name, data in members.items():
+                z.writestr(name, b"0" * 64 if name.endswith("/pack.sig") else data)
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "InvalidSignature"):
+            install.install(self.args)
+        manifest = verified.read_yaml(members[prefix + "pack.yaml"])
+        manifest["ui"] = {"main.js": install.digest(b"test")}
+        raw = yaml.safe_dump(manifest).encode()
+        members[prefix + "pack.yaml"] = raw
+        members[prefix + "pack.sig"] = self.key.sign(raw)
+        with ZipFile(path, "w") as z:
+            for name, data in members.items():
+                z.writestr("extension/fcs/" + name, data)
+            z.writestr("extension/main.js", "test")
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "scan.json"):
+            install.install(self.args)

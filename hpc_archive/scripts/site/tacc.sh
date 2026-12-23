@@ -7,13 +7,6 @@ get_host_type() {
     done
     echo 'Cannot determine TACC host type; set HOST_TYPE.' >&2; return 1
 }
-get_flexserv_venv_root() {
-    case "$HOST_TYPE" in
-        vista|stampede3) printf '%s\n' /work/projects/aci/cic/apps/flexserv/virt_envs ;;
-        dgx) printf '%s\n' /opt/share/virt_envs ;;
-        *) printf '%s\n' "$HOME/tapis-app/flexserv/virt_envs" ;;
-    esac
-}
 concrete_setup_environment() {
     load_tap_functions
 }
