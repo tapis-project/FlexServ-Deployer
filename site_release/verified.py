@@ -133,7 +133,7 @@ def inventory(folder, publishers, version):
                 doc.get("apiVersion") == "fcs.flexserv.tacc/v2"
                 and doc.get("kind") == "Pack"
                 and not set(doc)
-                - {"apiVersion", "kind", "id", "version", "publisher", "files", "ui"},
+                - {"apiVersion", "kind", "id", "version", "publisher", "files"},
                 "Expected a v2 Pack manifest",
             )
             ident, publisher = doc["id"], doc["publisher"]
@@ -144,11 +144,7 @@ def inventory(folder, publishers, version):
             )
             key = publishers[publisher]["ed25519"]
             require(re.fullmatch("[a-zA-Z0-9_-]{43}", key), "Invalid publisher key")
-            prefix = (
-                ("extension/fcs/" if doc.get("ui") else "")
-                + ident.replace(".", "/")
-                + "/"
-            )
+            prefix = ident.replace(".", "/") + "/"
             require(manifest == prefix + "pack.yaml", f"Invalid namespace for {ident}")
             Ed25519PublicKey.from_public_bytes(
                 base64.urlsafe_b64decode(key + "=")
@@ -166,23 +162,6 @@ def inventory(folder, publishers, version):
                     requires = tool.get("runtime", {}).get("requires", {})
                     if requires:
                         requests[rel] = requires
-            rules = None
-            if doc.get("ui"):
-                expected.update(["extension.vsixmanifest", "[Content_Types].xml"])
-                for rel, sha in doc["ui"].items():
-                    require(
-                        digest(z.read("extension/" + rel)) == sha, f"Modified UI {rel}"
-                    )
-                    expected.add("extension/" + rel)
-                report = read_json(z.read("extension/scan.json"))
-                rules = report.get("guidelines")
-                require(
-                    report["verdict"] == "pass"
-                    and re.fullmatch("[a-f0-9]{64}", rules or "")
-                    and report["ui"]
-                    == {k: v for k, v in doc["ui"].items() if k != "scan.json"},
-                    "Missing or stale UI review",
-                )
             require(entries == expected, f"Unsigned or missing entries in {path.name}")
             result[ident] = {
                 "id": ident,
@@ -193,9 +172,7 @@ def inventory(folder, publishers, version):
                 "archive": path.name,
                 "zip_sha256": digest(archive),
                 "requests": requests,
-                "scan_rules": rules,
                 "files": doc["files"],
-                "ui": doc.get("ui", {}),
             }
     require(result.keys() == OFFICIAL_IDS, "Official pack inventory mismatch")
     return result
@@ -214,10 +191,7 @@ def authorize(folder, trust, build):
         key = item["version"], item["publisher"], item["sha256"]
         require(key not in copies, f"Duplicate approval for {item['id']}")
         copies[key] = item["ceiling"]
-    rules = trust.get("scan", {}).get("rules", [])
     for ident, pack in packs.items():
-        if pack["scan_rules"] and rules:
-            require(pack["scan_rules"] in rules, f"Unapproved scan rules for {ident}")
         key = pack["version"], pack["publisher"], pack["sha256"]
         if ident in pins or mode == "digest":
             require(key in pins.get(ident, {}), f"Exact approval required for {ident}")

@@ -21,7 +21,7 @@ class Candidate(unittest.TestCase):
             os.environ,
             RELEASE_VERSION="2.0.0",
             GITHUB_REPOSITORY="tapis-project/FlexServ-Deployer",
-            GITHUB_WORKFLOW_REF="tapis-project/FlexServ-Deployer/.github/workflows/release.yml@refs/heads/feature/vscode_ui",
+            GITHUB_WORKFLOW_REF="tapis-project/FlexServ-Deployer/.github/workflows/release.yml@refs/heads/main",
             GITHUB_SHA="a" * 40,
             GITHUB_RUN_ID="100",
             PUBLISH="false",

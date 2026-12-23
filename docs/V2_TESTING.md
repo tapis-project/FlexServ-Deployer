@@ -23,8 +23,11 @@ layout used by its component release, including `release.json` with
 repository, version, commit and run ID and `release-assets.sha256` covering
 every other asset. For components built locally set the run field to
 `local` in the rehearsal input. Published components require a numeric
-Actions run ID. The pack directory also needs `pack-source.json` and the
-individual ZIP checksums. Keep the publisher name and pack IDs consistent
+Actions run ID. Include the matching `flexserv-ui.zip` from Gateway in
+`gateway/`, alongside both Linux Gateway binaries. Place the FCS binaries
+and AMD libraries in `fcs/`. The `pack/` directory needs the seven signed
+namespace ZIPs, `pack-source.json` and the individual ZIP checksums.
+Keep the publisher name and pack IDs consistent
 with the official inventory. Use the corresponding base64url Ed25519 public
 key for locally signed fixtures. Keep signing secrets outside Deployer.
 
@@ -49,10 +52,13 @@ amd64 and arm64. It generates a test-only v6 site from
 key, confirms approvals in that temporary site and injects a simulated
 scheduler. It validates the model alone, then adds vLLM, SGLang and Tapis
 before checking the full set. It checks the launcher, the seven local
-packs, the connected UI, the optional job-local inbox and extension index,
+packs, the optional job-local inbox,
 a same-version selection change while a job is live, the next explicit
 launch and denial after withdrawal. The release ZIPs and site files remain
-separate. Only temporary fixtures are edited for denial tests.
+separate. It checks the version and connection marker on Gateway's root
+page and compares served JavaScript, CSS and WebAssembly bytes with the
+selected FlexServ-UI installation. Only temporary fixtures are edited for
+denial tests.
 
 Run a separate opt-in cluster check on an existing allocation only after
 the operator approves it. The runner must have a private shared working

@@ -114,15 +114,12 @@ for mode in "${modes[@]}"; do
     base="http://127.0.0.1:$LOCAL_PORT"
     if [[ -n ${FLEXSERV_ADDITIONAL_PACK_IDS:-} ]]; then
         test -d flexserv-job.*/runtime/pack-inbox
-        curl -fsS "$base/ui/packs/index.json" | jq -e '.packs | type=="array"' >/dev/null
     fi
     curl -fsS -H 'Accept: text/html' "$base/" -o page.html
     grep -Fq '"gateway":true' page.html
+    grep -Fq "data-version=\"$version\"" page.html
     for asset in "$pinned/ui/"{gateway-host.js,gateway-components.js,gateway-frame.js,gateway-layers.css,nsh.*.wasm}; do
         curl -fsS "$base/${asset##*/}" | cmp "$asset" -
-    done
-    for path in workbench workbench/; do
-        [[ $(curl -sS -o /dev/null -w '%{http_code}' "$base/$path") == 404 ]]
     done
     kill -TERM "$pid"
     wait "$pid" || [[ $? == 143 ]]

@@ -2,10 +2,6 @@
 # Tapis enters inside an existing Slurm allocation. Keep orchestration sequential.
 set -euo pipefail
 umask 077
-# Resolve an administrator's directory alias before Rust anchors private job files.
-if [[ -z ${FLEXSERV_HOME:-} ]]; then
-    export FLEXSERV_JOB_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-fi
 if [[ ${1:-} == --help ]]; then
     echo 'Usage: run_flexserv.sh [--enable-https] [--trust-remote-code] [--control-plane-only]'
     echo 'Runs Gateway on the first Slurm node and one FCS on every allocated node.'
@@ -13,16 +9,13 @@ if [[ ${1:-} == --help ]]; then
     echo 'Public HTTP is the default; internal Gateway/FCS mutual TLS is always enabled.'
     exit 0
 fi
-if [[ -n ${FLEXSERV_HOME:-} ]]; then
-    source "$FLEXSERV_JOB_DIR/scripts/start-installed.sh"
-else
-    source "$FLEXSERV_JOB_DIR/scripts/install.sh"
-fi
+[[ -n ${SLURM_JOB_ID:-} && -n ${SLURM_JOB_NODELIST:-} ]] || { echo 'Run inside a Slurm allocation.' >&2; exit 2; }
+: "${FLEXSERV_HOME:?Use the installed launcher}" "${FLEXSERV_JOB_DIR:?Missing job directory}"
+source "$FLEXSERV_JOB_DIR/scripts/start-installed.sh"
 source "$FLEXSERV_JOB_DIR/scripts/launch-flexserv.sh"
 if [[ ${1:-} == --fcs-worker ]]; then
     fcs_worker "$FLEXSERV_JOB_DIR" "${2:?Missing runtime directory}"
 fi
-[[ -n ${SLURM_JOB_ID:-} && -n ${SLURM_JOB_NODELIST:-} ]] || { echo 'Run inside a Slurm allocation.' >&2; exit 2; }
 first_node=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | sed -n '1p')
 if [[ ${SLURMD_NODENAME:-$(hostname -s)} != "$first_node" ]]; then
     [[ ${FLEXSERV_ON_HEAD:-0} == 0 ]] || { echo 'Could not enter the first Slurm node.' >&2; exit 2; }
@@ -31,8 +24,9 @@ if [[ ${SLURMD_NODENAME:-$(hostname -s)} != "$first_node" ]]; then
         bash "$FLEXSERV_JOB_DIR/app/run_flexserv.sh" "$@"
 fi
 ensure_environment() {
-    local identity="${HOST_TYPE:-} ${SLURM_CLUSTER_NAME:-} $(hostname -f)" site=${FLEXSERV_SITE:-}
+    local identity site=${FLEXSERV_SITE:-}
     if [[ -z "$site" ]]; then
+        identity="${HOST_TYPE:-} ${SLURM_CLUSTER_NAME:-} $(hostname -f)"
         case "$identity" in
             *vista*|*stampede3*|*horizon*|*dgx*) site=tacc ;;
             *ascend*|*cardinal*|*pitzer*|*osc.edu*) site=osc ;;
@@ -41,6 +35,7 @@ ensure_environment() {
     fi
     case "$site" in tacc|osc|template) ;; *) echo 'Unknown FLEXSERV_SITE.' >&2; return 1 ;; esac
     export FLEXSERV_SITE=$site
+    # shellcheck source=/dev/null
     source "$FLEXSERV_JOB_DIR/scripts/site/$site.sh"
     source "$FLEXSERV_JOB_DIR/scripts/flexserv.env"
     source "$FLEXSERV_JOB_DIR/scripts/tunnel.sh"
@@ -56,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 ensure_environment
+# shellcheck disable=SC2034  # Used by the selected site and cleanup_flexserv.
 TUNNEL_PIDS=()
 trap cleanup_flexserv EXIT
 trap 'exit 130' INT

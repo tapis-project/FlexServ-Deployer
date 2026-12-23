@@ -22,18 +22,14 @@ prepare_rank_context() {
 
 fcs_worker() {
     export FLEXSERV_JOB_DIR=$1
-    select_arch
+    check_platform
     local runtime=$2 rank=${SLURM_PROCID:?Missing Slurm rank}
-    FCS_BIN="$FLEXSERV_JOB_DIR/bin/fcs-$ARCH.bin"
     [[ "$rank" =~ ^[0-9]+$ ]] || return 1
-    export ALL_SMI_AMD_PLUGIN="$FLEXSERV_JOB_DIR/bin/liball_smi_amd-$ARCH.so"
-    if [[ -n ${FLEXSERV_HOME:-} ]]; then
-        FCS_BIN="$FLEXSERV_HOME/bin/fcs"
-        check_installed_libraries || return
-        printf 'rank=%s home=%s snapshot=%s\n' "$rank" "$FLEXSERV_HOME" "$FLEXSERV_SITE_SNAPSHOT_SHA256"
-        export ALL_SMI_AMD_PLUGIN="$FLEXSERV_HOME/bin/liball_smi_amd.so"
-        jq -e --arg arch "linux_$(uname -m)" '.platform.sys_arch==$arch' "$FLEXSERV_HOME/installation.yaml" >/dev/null || return 1
-    fi
+    FCS_BIN="$FLEXSERV_HOME/bin/fcs"
+    check_installed_libraries || return
+    printf 'rank=%s home=%s snapshot=%s\n' "$rank" "$FLEXSERV_HOME" "$FLEXSERV_SITE_SNAPSHOT_SHA256"
+    export ALL_SMI_AMD_PLUGIN="$FLEXSERV_HOME/bin/liball_smi_amd.so"
+    jq -e --arg arch "linux_$(uname -m)" '.platform.sys_arch==$arch' "$FLEXSERV_HOME/installation.yaml" >/dev/null || return 1
     local site=${FLEXSERV_SITE_CONFIG_FILE:?Missing v6 site file} tls port path packs
     local args=(serve)
     tls=$(jq -er .tls_dir "$runtime/job-launch.json") || return
@@ -48,11 +44,9 @@ fcs_worker() {
     fi
     unset FLEXSERV_JOB_CONTEXT
     if [[ "$FLEXSERV_PREPARE_BACKENDS" == 1 ]]; then
-        if [[ -n ${FLEXSERV_HOME:-} ]]; then
-            [[ $(realpath -e "$FLEXSERV_VLLM_VENV_PATH") == "$FLEXSERV_VLLM_VENV_PHYSICAL" ]] || {
-                echo "vLLM selection changed during startup on rank $rank." >&2; return 1;
-            }
-        fi
+        [[ $(realpath -e "$FLEXSERV_VLLM_VENV_PATH") == "$FLEXSERV_VLLM_VENV_PHYSICAL" ]] || {
+            echo "vLLM selection changed during startup on rank $rank." >&2; return 1;
+        }
         prepare_rank_context "$runtime/work/host-$rank" || return
         args+=(--job-context-env FLEXSERV_JOB_CONTEXT)
     fi

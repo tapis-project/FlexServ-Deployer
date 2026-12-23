@@ -13,8 +13,15 @@ GitHub digests, release inventories, versions, binary architectures, UI and
 signed pack inventories. The payload's `BUILD.json` records the four release
 commits, build runs, target architectures, UI revision, component asset hashes,
 publisher key references, pack IDs, versions, manifest hashes and permission
-requests. The external `release.json` binds that evidence to both final ZIP hashes. Gateway serves the connected UI from the installed
-`ui/` directory at `/`. Signed pack contents stay in their archives.
+requests. The external `release.json` binds that evidence to both final ZIP hashes.
+
+Gateway supplies the complete FlexServ-UI application in `flexserv-ui.zip`.
+Assembly verifies the matching version, UI commit, connected page, scripts,
+stylesheet and Native Shell runtime. The installer verifies the archive again
+and extracts it into the selected build's `ui/` directory. The launcher sets
+`GATEWAY_UI_DIR` to that directory and Gateway serves the application at `/`.
+All seven packs use the same signed namespace ZIP format. UI pack metadata
+is covered by the manifest's `files` hashes and stays in its pack archive.
 
 Select `run_integration_tests` to test a build-only or prerelease candidate
 on both architectures using simulated Slurm.
@@ -26,8 +33,11 @@ the same workflow, version and commit to promote its exact files, or leave
 `source_run_id` empty for a fresh build. Dispatch a new run for retries.
 To resume a partial upload, select the original build-only run. Existing assets
 must match before missing files can be uploaded. Published corrections require
-a new synchronized version. The 1.5 channel
-is unchanged. The older local assembly script targets the legacy asset format.
+a new synchronized version. The 1.5 channel is unchanged.
+
+For a local build, run [the offline rehearsal](V2_TESTING.md#rehearse-with-local-inputs)
+with staged component assets. It exercises the same checks and produces
+both ZIPs without publishing.
 
 Stable publication tests both ZIPs together on native GitHub Linux amd64 and
 arm64 runners with simulated Slurm. A stable override requires both
@@ -183,7 +193,7 @@ determine which packs can load. Review required approvals before launch.
 
 The launcher prints a private `flexserv-job.*/runtime/pack-inbox` path.
 Write a signed archive with a temporary suffix there and rename it to
-`.zip` or `.vsix` when complete. Gateway checks the archive against the
+`.zip` when complete. Gateway checks the archive against the
 original site snapshot and startup packs. Every FCS rank uses its own
 private store. Check the authenticated `GET /api/packs/status` endpoint
 for rank confirmation. Leave the official installation untouched. Restart

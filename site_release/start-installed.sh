@@ -21,7 +21,7 @@ install_flexserv() {
     valid_port "$LOCAL_PORT" || return 1
     [[ "$STARTUP_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
     mkdir -p "$FLEXSERV_JOB_DIR"/{tmp,runtime,logs,reports}
-    select_arch
+    check_platform
     export GATEWAY_BIN="$FLEXSERV_HOME/bin/flexserv-gateway" FCS_BIN="$FLEXSERV_HOME/bin/fcs"
     check_installed_libraries
     "$GATEWAY_BIN" --version
@@ -39,11 +39,7 @@ install_flexserv() {
         export FLEXSERV_VLLM_VENV_PHYSICAL PYTHONDONTWRITEBYTECODE=1
         export FLEXSERV_ACCELERATOR_BACKEND=${FLEXSERV_ACCELERATOR_BACKEND:-cuda}
     fi
-    local archives=("$FLEXSERV_HOME"/packs/*.zip)
-    local PACK_TO_LOAD
-    # shellcheck disable=SC2034  # consumed by prepare_selected_packs in runtime.sh
-    PACK_TO_LOAD=$(IFS=';'; printf '%s' "${archives[*]}")
-    prepare_selected_packs
+    prepare_selected_packs "$FLEXSERV_HOME"/packs/*.zip
     jq -e --slurpfile build "$FLEXSERV_HOME/BUILD.json" '
       (.packs | map(.pin + {zip_sha256}) | sort_by(.id)) ==
       ($build[0].packs | map({id,version,sha256,publisher_pub,zip_sha256}) | sort_by(.id))' \

@@ -1,78 +1,15 @@
 """Public ZIP layout and simple shell contracts; no site changes or package installs."""
-import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
-import re
-import shutil
 import subprocess
-import sys
 import tempfile
-import textwrap
 import unittest
-import zipfile
 
 ROOT=Path(__file__).resolve().parents[2]
-spec=importlib.util.spec_from_file_location('assemble',ROOT/'scripts/assemble_bundle.py')
-module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 class Bundle(unittest.TestCase):
-    def fixture(self,root,tag='pack-v1.5.0-alpha-2'):
-        """Controlled stand-ins for every input; none is a release binary or workbench."""
-        binaries=root/'bin';binaries.mkdir()
-        for name in module.BINARIES:(binaries/name).write_bytes(b'controlled-fixture-not-a-release-binary')
-        workbench=root/'flexserv-workbench.tar.gz';workbench.write_bytes(b'workbench-fixture')
-        revisions={'gateway':{'commit':'a'*40,'workbench_sha256':hashlib.sha256(b'workbench-fixture').hexdigest()},'pack':{'tag':tag}}
-        return binaries,workbench,revisions
-
-    def test_complete_reproducible_bundle(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);tag='pack-v1.5.0-alpha-2';binaries,workbench,revisions=self.fixture(root,tag)
-            a,b=root/'a.zip',root/'b.zip'
-            for output in [a,b]:module.assemble(ROOT/'hpc_archive',binaries,workbench,tag,output,revisions)
-            self.assertEqual(a.read_bytes(),b.read_bytes())
-            with zipfile.ZipFile(a) as archive:
-                names=archive.namelist()
-                self.assertEqual(archive.read('site/packs.yaml'), (ROOT/'hpc_archive/site/packs.yaml').read_bytes())
-                self.assertNotIn('site/site_config.yaml', names)
-                self.assertIn('app/run_flexserv.sh',names)
-                self.assertIn('scripts/site/osc.sh',names)
-                for name in ['bin/flexserv-gateway-arm64.bin','bin/fcs-amd64.bin','bin/fcs-arm64.bin',
-                             'bin/liball_smi_amd-amd64.so','bin/liball_smi_amd-arm64.so','workbench/flexserv-workbench.tar.gz']:
-                    self.assertIn(name,names)
-                self.assertNotIn('bin/flexserv-capability-server-arm64.bin',names)
-                self.assertNotIn('bin/flexserv-bootstrap',names)
-                self.assertEqual(archive.getinfo('bin/fcs-amd64.bin').external_attr>>16&0o777,0o755)
-                self.assertEqual(archive.read('pack-tag.txt').decode(),tag+'\n')
-                self.assertFalse(any(name.startswith(('pack/','packs/')) for name in names))
-                self.assertEqual(archive.read('tapisjob.manifest').decode().strip(),'tapisjob_executable=app/run_flexserv.sh\nmy_project=FlexServ')
-                for line in archive.read('checksums.sha256').decode().splitlines():
-                    digest,name=line.split('  ',1)
-                    self.assertEqual(hashlib.sha256(archive.read(name)).hexdigest(),digest)
-
-    def test_missing_architecture_fails_before_publish(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);binaries,workbench,revisions=self.fixture(root)
-            (binaries/'liball_smi_amd-arm64.so').unlink()
-            with self.assertRaisesRegex(ValueError,'Missing architecture'):
-                module.assemble(ROOT/'hpc_archive',binaries,workbench,'pack-v1.5.0-alpha-2',root/'out.zip',revisions)
-
-    def test_workbench_must_match_the_resolved_gateway_release(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);binaries,workbench,revisions=self.fixture(root)
-            workbench.write_bytes(b'other-workbench')
-            with self.assertRaisesRegex(ValueError,'Workbench'):
-                module.assemble(ROOT/'hpc_archive',binaries,workbench,'pack-v1.5.0-alpha-2',root/'out.zip',revisions)
-
-    def test_pack_tag_must_match_valid_resolved_release(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);binaries,workbench,revisions=self.fixture(root)
-            for tag,selected in [('../bad','../bad'),('pack-good','pack-other'),('','')]:
-                with self.subTest(tag=tag),self.assertRaises(ValueError):
-                    module.assemble(ROOT/'hpc_archive',binaries,workbench,tag,root/'out.zip',dict(revisions,pack={'tag':selected}))
-
     def test_deployer_keeps_the_existing_alpha_tag(self):
         workflow=(ROOT/'.github/workflows/publish-flexserv-bundle.yml').read_text()
         publisher=(ROOT/'scripts/update-alpha-channel.sh').read_text()
@@ -95,46 +32,6 @@ class Bundle(unittest.TestCase):
             result=subprocess.run(['bash','-c','set -euo pipefail; source "$1"','test',str(path)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(result.stdout,'')
-
-    def test_max_skip_and_explicit_requirement(self):
-        source=str(ROOT/'hpc_archive/scripts/install.sh')
-        command='source "$1"; max_supported(){ return 1; }; FLEXSERV_INSTALL_MAX=auto; ensure_max'
-        result=subprocess.run(['bash','-ec',command,'test',source],capture_output=True,text=True)
-        self.assertEqual(result.returncode,0,result.stderr);self.assertIn('MAX skipped',result.stdout)
-        result=subprocess.run(['bash','-ec',command.replace('=auto','=1'),'test',source],capture_output=True,text=True)
-        self.assertNotEqual(result.returncode,0);self.assertIn('required but unsupported',result.stderr)
-
-    def test_existing_pack_is_bound_to_bundled_inventory(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary); (root/'pack').mkdir(); (root/'runtime/pack').mkdir(parents=True)
-            old=b'{"name":"old"}'; new=b'{"name":"new"}'
-            def inventory(data): return (hashlib.sha256(data).hexdigest()+'  manifest.json\n').encode()
-            (root/'runtime/pack/manifest.json').write_bytes(old)
-            (root/'runtime/pack/checksums.sha256').write_bytes(inventory(old))
-            pack=root/'pack/flexserv-capability-pack.zip'
-            with zipfile.ZipFile(pack,'w') as archive:
-                archive.writestr('manifest.json',new); archive.writestr('checksums.sha256',inventory(new))
-            (root/'checksums.sha256').write_text(hashlib.sha256(pack.read_bytes()).hexdigest()+'  pack/flexserv-capability-pack.zip\n')
-            command='source "$1"; export FLEXSERV_JOB_DIR="$2"; verify_bundle'
-            result=subprocess.run(['bash','-ec',command,'test',str(ROOT/'hpc_archive/scripts/install.sh'),str(root)],capture_output=True,text=True)
-            self.assertNotEqual(result.returncode,0)
-            self.assertIn('differs from the bundled release',result.stderr)
-
-    def test_pack_zip_traversal_and_symlinks_are_rejected_before_extraction(self):
-        for kind in ['traversal','symlink']:
-            with self.subTest(kind=kind),tempfile.TemporaryDirectory() as temporary:
-                root=Path(temporary);(root/'pack').mkdir()
-                path=root/'pack/flexserv-capability-pack.zip'
-                with zipfile.ZipFile(path,'w') as archive:
-                    if kind=='traversal':archive.writestr('../escape','must-not-extract')
-                    else:
-                        info=zipfile.ZipInfo('linked');info.create_system=3;info.external_attr=0o120777<<16
-                        archive.writestr(info,'../escape')
-                (root/'checksums.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest()+'  pack/flexserv-capability-pack.zip\n')
-                command='source "$1"; FLEXSERV_JOB_DIR="$2"; verify_bundle'
-                result=subprocess.run(['bash','-ec',command,'test',str(ROOT/'hpc_archive/scripts/install.sh'),str(root)],capture_output=True,text=True)
-                self.assertNotEqual(result.returncode,0);self.assertFalse((root/'runtime/escape').exists())
-                self.assertFalse((root/'runtime/pack').exists())
 
     def test_owned_tls_cleanup_preserves_runtime(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -202,30 +99,6 @@ class Bundle(unittest.TestCase):
         self.assertEqual(job['parameterSet']['schedulerOptions'][0]['arg'],'-A fixture123')
         self.assertEqual({v['key']:v['value'] for v in job['parameterSet']['envVariables']}['FLEXSERV_RUNTIME_ROOT'],'/scratch/fixture state')
         self.assertEqual({v['key']:v['value'] for v in job['parameterSet']['envVariables']}['PACK_TO_LOAD'],'./custom one.zip;vllm-pack.zip')
-
-    def test_worker_json_preserves_paths_and_does_not_enable_remote_code(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);(root/'bin').mkdir();(root/'runtime/pack').mkdir(parents=True)
-            (root/'scripts').mkdir();shutil.copyfile(ROOT/'hpc_archive/scripts/host-request.jq',root/'scripts/host-request.jq')
-            (root/'site.yaml').write_text("schema_version: 6")
-            (root/'runtime/run-fixture').mkdir()
-            (root/'runtime/run-fixture/job-launch.json').write_text('{"tls_dir":"/tls","fcs_port":18200}')
-            (root/'runtime/packs.json').write_text('{"packs":[{"path":"/test.zip","checksums_sha256":"abc"}]}')
-            (root/'runtime/pack/checksums.sha256').write_text('fixture')
-            server=root/'bin/fcs-amd64.bin'
-            server.write_text('#!/usr/bin/env bash\nprintf "%s" "$FLEXSERV_JOB_CONTEXT" > "$TRACE"; printf "%s" "$FLEXSERV_TRUST_REMOTE_CODE" > "$TRACE.env"\n');server.chmod(0o700)
-            private=str(root/'private space "quoted"')
-            command='source "$1"; source "$2"; select_arch(){ ARCH=amd64; }; node_ipv4_addresses(){ echo 192.0.2.1; }; fcs_worker "$3" "$3/runtime/run-fixture"'
-            result=subprocess.run(['bash','-euc',command,'test',str(ROOT/'hpc_archive/scripts/install.sh'),str(ROOT/'hpc_archive/scripts/launch-flexserv.sh'),str(root)],
-                env=dict(os.environ,FLEXSERV_SITE_CONFIG_FILE=str(root/'site.yaml'),SLURM_PROCID='0',SLURMD_NODENAME='fixture',FLEXSERV_PREPARE_BACKENDS='1',
-                    FLEXSERV_VENV_ROOT=str(root/'venvs'),FLEXSERV_VLLM_VENV_PATH=str(root/'venvs/vllm'),
-                    PRI_MODEL_REPO=private,PUB_MODEL_REPO=str(root/'public'),MCP_PRINCIPAL='fixture',HARDWARE_ENV='fixture',
-                    FLEXSERV_ACCELERATOR_BACKEND='cuda',FLEXSERV_GPU_DEVICES='0,1',FLEXSERV_SERVICE_PORT_START='18000',FLEXSERV_SERVICE_PORT_END='18100',
-                    FLEXSERV_TRUST_REMOTE_CODE='true',TRACE=str(root/'request')),capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            request=json.loads((root/'request').read_text());self.assertEqual(request['private_repo'],private)
-            self.assertEqual(request['gpu_devices'],['0','1']);self.assertNotIn('trust_remote_code',request)
-            self.assertEqual((root/'request.env').read_text(),'true')
 
     def test_no_allocation_is_rejected(self):
         env=dict(os.environ);env.pop('SLURM_JOB_ID',None);env.pop('SLURM_JOB_NODELIST',None)

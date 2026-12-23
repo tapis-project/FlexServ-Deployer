@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -143,6 +143,9 @@ class Site(unittest.TestCase):
                     if changed and ident == "io.flexserv.model"
                     else b"variables: {workers: 4}"
                 )
+                payload = {"demo/toolset.yaml": data, "settings.yaml": settings}
+                if ident.startswith("io.flexserv.ui."):
+                    payload[".skills/gateway-ui/workbench.json"] = b'{"name":"demo"}'
                 raw = yaml.safe_dump(
                     {
                         "apiVersion": "fcs.flexserv.tacc/v2",
@@ -151,15 +154,14 @@ class Site(unittest.TestCase):
                         "version": v.split("-")[0],
                         "publisher": "TACC",
                         "files": {
-                            "demo/toolset.yaml": install.digest(data),
-                            "settings.yaml": install.digest(settings),
+                            name: install.digest(item) for name, item in payload.items()
                         },
                     }
                 ).encode()
                 z.writestr(base + "pack.yaml", raw)
                 z.writestr(base + "pack.sig", self.key.sign(raw))
-                z.writestr(base + "demo/toolset.yaml", data)
-                z.writestr(base + "settings.yaml", settings)
+                for name, item in payload.items():
+                    z.writestr(base + name, item)
         self.packs = verified.inventory(r / "packs", self.publishers, v)
         (r / "BUILD.json").write_text(
             json.dumps(
@@ -482,9 +484,24 @@ class Site(unittest.TestCase):
         self.assertEqual(record["components"]["pack"]["run"], "local")
         self.assertEqual(len(record["archives"]), 2)
         self.assertEqual(len(record["packs"]), 7)
+        self.assertEqual(record["ui_commit"], "a" * 40)
+        repeat = self.root / "repeat"
+        rehearse(inputs, version, repeat, pub, "a" * 40)
+        for name in ("FlexServ-install.zip", "Tapis-FlexServ.zip"):
+            self.assertEqual((out / name).read_bytes(), (repeat / name).read_bytes())
         extracted = self.root / "extracted"
         with ZipFile(out / "FlexServ-install.zip") as z:
-            self.assertNotIn("examples/packs.yaml", z.namelist())
+            self.assertEqual(
+                z.read("flexserv-ui.zip"),
+                (inputs / "gateway/flexserv-ui.zip").read_bytes(),
+            )
+            self.assertEqual(
+                {n for n in z.namelist() if n.endswith(".zip")},
+                {"flexserv-ui.zip"}
+                | {"packs/" + p["archive"] for p in self.packs.values()},
+            )
+            for executable in ("flexserv-launch", "app/run_flexserv.sh", "install.py"):
+                self.assertTrue(z.getinfo(executable).external_attr >> 16 & 0o111)
             self.assertFalse(any(n.endswith(".yaml") for n in z.namelist()))
             z.extractall(extracted)
         with ZipFile(out / "Tapis-FlexServ.zip") as z:
@@ -496,11 +513,16 @@ class Site(unittest.TestCase):
             )
         with patch.object(install, "HERE", extracted):
             install.install(self.args)
+        with ZipFile(inputs / "gateway/flexserv-ui.zip") as z:
+            for name in z.namelist():
+                self.assertEqual(
+                    (self.system / "cpu/current/ui" / name).read_bytes(), z.read(name)
+                )
         (inputs / "gateway/flexserv-ui.zip").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "inventory"):
             rehearse(inputs, version, self.root / "bad", pub, "a" * 40)
 
-    def test_duplicate_ids_bad_signatures_and_missing_ui_report(self):
+    def test_duplicate_ids_bad_signatures_and_unsigned_members(self):
         import shutil
 
         path = self.root / "packs/io.flexserv.model.zip"
@@ -518,15 +540,55 @@ class Site(unittest.TestCase):
         self.seal()
         with self.assertRaisesRegex(ValueError, "InvalidSignature"):
             install.install(self.args)
-        manifest = verified.read_yaml(members[prefix + "pack.yaml"])
-        manifest["ui"] = {"main.js": install.digest(b"test")}
-        raw = yaml.safe_dump(manifest).encode()
-        members[prefix + "pack.yaml"] = raw
-        members[prefix + "pack.sig"] = self.key.sign(raw)
         with ZipFile(path, "w") as z:
             for name, data in members.items():
-                z.writestr("extension/fcs/" + name, data)
-            z.writestr("extension/main.js", "test")
+                z.writestr(name, data)
+            z.writestr(prefix + "extra.txt", "unsigned")
         self.seal()
-        with self.assertRaisesRegex(ValueError, "scan.json"):
+        with self.assertRaisesRegex(ValueError, "Unsigned or missing entries"):
             install.install(self.args)
+
+    def test_ui_pack_metadata_uses_the_signed_namespace(self):
+        path = self.root / "packs/io.flexserv.ui.tools.zip"
+        key = "io/flexserv/ui/tools/.skills/gateway-ui/workbench.json"
+        with ZipFile(path) as z:
+            members = {name: z.read(name) for name in z.namelist()}
+        self.assertIn(key, members)
+        with ZipFile(path, "w") as z:
+            for name, data in members.items():
+                z.writestr(name, b"{}" if name == key else data)
+        with self.assertRaisesRegex(ValueError, "Modified .skills/gateway-ui/"):
+            verified.inventory(path.parent, self.publishers, "2.0.0")
+
+    def test_gateway_ui_checks_version_connection_and_assets(self):
+        path = self.root / "flexserv-ui.zip"
+        with ZipFile(path) as z:
+            members = {name: z.read(name) for name in z.namelist()}
+        for member, value, reason in [
+            ("VERSION", b"2.1.0", "Wrong UI version"),
+            ("UI_COMMIT", b"unknown", "Invalid UI revision"),
+            ("index.html", b"offline", "Expected connected Gateway UI"),
+            ("gateway-layers.css", b"", "Empty UI asset"),
+            ("nsh.test.wasm", b"", "Missing Native Shell runtime"),
+        ]:
+            with self.subTest(member=member):
+                with ZipFile(path, "w") as z:
+                    for name, data in members.items():
+                        z.writestr(name, value if name == member else data)
+                self.seal()
+                with self.assertRaisesRegex(ValueError, reason):
+                    install.install(self.args)
+
+    def test_archive_paths_and_links_rejected_before_extraction(self):
+        link = ZipInfo("link")
+        link.external_attr = 0o120777 << 16
+        for entry in ["../escape", "/absolute", "foo/../bar", link]:
+            with self.subTest(entry=entry):
+                path = self.root / "unsafe.zip"
+                with ZipFile(path, "w") as z:
+                    z.writestr(entry, b"unsafe")
+                with (
+                    ZipFile(path) as z,
+                    self.assertRaisesRegex(ValueError, "Unsafe archive entry"),
+                ):
+                    verified.checked_files(z)

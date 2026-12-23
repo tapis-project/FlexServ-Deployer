@@ -98,7 +98,7 @@ def collect(work, version, commit, *, source=published, key=RELEASE_KEY):
         files["packs/" + path.name] = path
     for folder in ("app", "scripts"):
         for path in (Path("hpc_archive") / folder).rglob("*"):
-            if path.is_file() and path.name != "install.sh":
+            if path.is_file():
                 files[str(path.relative_to("hpc_archive"))] = path
     for file in ("install.py", "verified.py", "flexserv-launch", "start-installed.sh"):
         files[("scripts/" if file.endswith(".sh") else "") + file] = (

@@ -1,7 +1,10 @@
 # FlexServ Deployer
 
 See [Release and install FlexServ](docs/COMPONENT_RELEASES.md) for the 2.x
-offline installer and the separate script-only Tapis ZIP. The older
+offline installer and the separate script-only Tapis ZIP. Gateway supplies
+the matching FlexServ-UI release in `flexserv-ui.zip`. To assemble both
+ZIPs locally, follow [Rehearse with local inputs](docs/V2_TESTING.md#rehearse-with-local-inputs).
+The older
 [1.5 Alpha deployment](docs/ALPHA_DEPLOYMENT.md) uses its existing channel.
 
 ## FlexServ Deployer

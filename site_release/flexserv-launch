@@ -54,7 +54,6 @@ exec 8<&-
 printf 'FlexServ %s using %s\n' "$actual" "$home"
 export GATEWAY_UI_DIR="$home/ui" ALL_SMI_AMD_PLUGIN="$home/bin/liball_smi_amd.so"
 export FLEXSERV_PREPARE_BACKENDS=${FLEXSERV_PREPARE_BACKENDS:-0}
-export FLEXSERV_PACK_MODE=multi
 # Working directory must be shared across the user's allocated nodes.
 job=$(mktemp -d "$(pwd -P)/flexserv-job.XXXXXXXX")
 for item in app scripts pack-tag.txt; do ln -s "$home/$item" "$job/$item"; done

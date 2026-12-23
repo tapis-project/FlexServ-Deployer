@@ -41,10 +41,8 @@ load_runtime_site() {
     FLEXSERV_VENV_ROOT=$(jq -r .venv_root_path <<< "$json")
     FLEXSERV_VLLM_VENV_PATH=$(jq -r .vllm_venv_path <<< "$json")
     FLEXSERV_VENV_PYTHON_INSTALL_DIR=$(jq -r .python_installation_path <<< "$json")
-    FLEXSERV_MAX_VENV_ROOT="$FLEXSERV_USER_ROOT/software/modular-max-$HARDWARE_ENV"
-    FLEXSERV_MAX_VENV_PATH="$FLEXSERV_MAX_VENV_ROOT/.venv"
     export FLEXSERV_USER_ROOT PRI_MODEL_REPO PUB_MODEL_REPO FLEXSERV_VENV_ROOT FLEXSERV_VLLM_VENV_PATH
-    export FLEXSERV_VENV_PYTHON_INSTALL_DIR FLEXSERV_MAX_VENV_ROOT FLEXSERV_MAX_VENV_PATH
+    export FLEXSERV_VENV_PYTHON_INSTALL_DIR
     for name in XDG_CACHE_HOME HF_HOME HF_HUB_CACHE TORCH_HOME TORCHINDUCTOR_CACHE_DIR TORCH_EXTENSIONS_DIR TRITON_CACHE_DIR VLLM_CACHE_ROOT UV_CACHE_DIR CUDA_CACHE_PATH APPTAINER_CACHEDIR; do
         value=$(jq -er --arg name "$name" '.cache_environment[$name] | select(startswith("/"))' <<< "$json") || return
         export "$name=$value"
