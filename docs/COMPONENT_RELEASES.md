@@ -167,7 +167,7 @@ under `software/vllm/systems/<system>/<partition>/current/venv`. Control-plane
 startup is the default. The backend switch supplies rank-local context and
 does not start inference by itself. Credentials and job files stay private.
 Use `flexserv-job.*/flexserv_access_info.txt` for access. Keep it out of
-logs. Stop the instance before replacing or withdrawing a loaded pack.
+logs. Startup packs stay pinned for the lifetime of the instance.
 Changes to site approval affect the next launch.
 
 See [Testing the v2 bundles](V2_TESTING.md) for developer checks and
@@ -196,6 +196,11 @@ Write a signed archive with a temporary suffix there and rename it to
 `.zip` when complete. Gateway checks the archive against the
 original site snapshot and startup packs. Every FCS rank uses its own
 private store. Check the authenticated `GET /api/packs/status` endpoint
-for rank confirmation. Leave the official installation untouched. Restart
-to remove or change a loaded ID. A copied archive alone cannot grant a
-tool permission or change an existing release.
+for rank confirmation. Leave the official installation untouched.
+
+Administrators can also upload the signed ZIP from **Packs** in FlexServ-UI.
+Expand a pack added during the job and choose **Reload** to reverify that ZIP
+on every rank. To replace it, remove any dependent packs first, choose
+**Withdraw** and wait for all ranks to confirm removal. Install the new ZIP
+only if the job's original approvals permit it. Deleting a watched file
+alone leaves the installed release active.
