@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Synchronized version (2.0.0 or 2.0.0-alpha2)
+        description: Select v2/release-2.0.0 for release builds and enter the synchronized version (e.g. 2.0.0)
         required: true
         type: string
       publish_release:

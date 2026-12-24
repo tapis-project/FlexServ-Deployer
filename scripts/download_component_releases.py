@@ -9,10 +9,11 @@ import subprocess
 from urllib.parse import quote
 
 # Each component is taken from a published release whose tag commit is on this branch.
+RELEASE_BRANCH = 'v2/release-2.0.0'
 COMPONENTS = {
-    'gateway': ('tapis-project/FlexServ', 'feature/vscode_ui'),
-    'fcs': ('tapis-project/FlexServ-FCS', 'feature/vscode_ui'),
-    'pack': ('tapis-project/FlexServ-FCS-Pack', 'feature/vscode_ui'),
+    'gateway': ('tapis-project/FlexServ', RELEASE_BRANCH),
+    'fcs': ('tapis-project/FlexServ-FCS', RELEASE_BRANCH),
+    'pack': ('tapis-project/FlexServ-FCS-Pack', RELEASE_BRANCH),
 }
 
 

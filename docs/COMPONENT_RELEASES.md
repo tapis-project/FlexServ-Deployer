@@ -6,7 +6,7 @@ Use one fresh version for Gateway, FCS, the portable official packs and Deployer
 Publish the first three from the reviewed tapis-project repositories before
 assembling a release. Existing tags stay immutable.
 In Actions choose **Release site installation and Tapis bundles**, select
-`feature/vscode_ui`, and enter the same bare version, for example `2.0.0-rc1`.
+`v2/release-2.0.0`, and enter the same bare version, for example `2.0.0-rc1`.
 The workflow reads the exact corresponding `v2.0.0-rc1` releases with the
 read-only `FLEXSERV_SOURCE_TOKEN`. It checks branch ancestry, asset sizes,
 GitHub digests, release inventories, versions, binary architectures, UI and

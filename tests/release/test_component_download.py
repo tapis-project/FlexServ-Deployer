@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('download', ROOT / 'scripts/download_component_releases.py')
@@ -24,9 +25,9 @@ class ComponentDownload(unittest.TestCase):
         self.assertIn("from download_component_releases import", assembly)
         self.assertIn('resolve(component, "v" + version)', assembly)
         self.assertEqual(download.COMPONENTS, {
-            'gateway': ('tapis-project/FlexServ', 'feature/vscode_ui'),
-            'fcs': ('tapis-project/FlexServ-FCS', 'feature/vscode_ui'),
-            'pack': ('tapis-project/FlexServ-FCS-Pack', 'feature/vscode_ui')})
+            'gateway': ('tapis-project/FlexServ', 'v2/release-2.0.0'),
+            'fcs': ('tapis-project/FlexServ-FCS', 'v2/release-2.0.0'),
+            'pack': ('tapis-project/FlexServ-FCS-Pack', 'v2/release-2.0.0')})
 
     def test_latest_published_on_approved_branch_and_explicit_pin(self):
         def request(path, paginate=False):
@@ -41,9 +42,14 @@ class ComponentDownload(unittest.TestCase):
             if '/tags/' in path:
                 return next(r for r in releases if path.endswith(r['tag_name']))
             return [releases]
-        result = download.resolve('gateway', request=request)
-        self.assertEqual(result['tag'], 'good')
-        self.assertEqual(result['repository'], 'tapis-project/FlexServ')
+        for component, (repository, _) in download.COMPONENTS.items():
+            with self.subTest(component=component):
+                record = Mock(wraps=request)
+                result = download.resolve(component, request=record)
+                record.assert_any_call(f'repos/{repository}/commits/v2%2Frelease-2.0.0')
+                self.assertEqual(result['branch'], 'v2/release-2.0.0')
+                self.assertEqual(result['tag'], 'good')
+                self.assertEqual(result['repository'], repository)
         self.assertEqual(download.resolve('gateway', 'good', request)['release_id'], 1)
         with self.assertRaises(ValueError):
             download.resolve('gateway', 'wrong-branch', request)
