@@ -32,7 +32,7 @@ else
     "$fcs" site approve --site "$FLEXSERV_SITE_CONFIG_FILE" --yes "$scratch/install/packs/"*.zip
     # Isolate discovery and dependency failures before requiring the full inventory.
     selected=()
-    for key in model vllm sglang tapis; do
+    for key in model backend tapis; do
         selected+=("$scratch/install/packs/$key-pack.zip")
         "$fcs" site validate --site "$FLEXSERV_SITE_CONFIG_FILE" "${selected[@]}" --format json |
             jq -e --argjson count "${#selected[@]}" '.packs | length==$count' >/dev/null
@@ -62,6 +62,14 @@ exec "$@"
 SRUN
     chmod 700 "$scratch/scontrol" "$scratch/srun"
     export PATH="$scratch:$PATH"
+    # Model TAP certificate delivery locally. The private key stays in the disposable home.
+    export HOME="$scratch/home" TAP_FUNCTIONS="$scratch/tap_functions"
+    mkdir -p "$HOME/.tap"
+    touch "$TAP_FUNCTIONS"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+        -addext 'subjectAltName=IP:127.0.0.1' -keyout "$scratch/key.pem" -out "$scratch/cert.pem" 2>/dev/null
+    printf '%s\n' "$scratch/cert.pem" > "$HOME/.tap/.$SLURM_JOB_ID"
+    export FLEXSERV_KEYFILE="$scratch/key.pem" CURL_CA_BUNDLE="$scratch/cert.pem"
     active="$scratch/shared/software/flexserv/systems/CPU/normal/current"
     test -s "$active/ui/index.html"
     original=$(realpath -e "$active")
@@ -101,7 +109,9 @@ for mode in "${modes[@]}"; do
         sleep 1
     done
     test -s flexserv-job.*/flexserv_access_info.txt
-    jq -e '.packs|length==7' flexserv-job.*/runtime/packs.json
+    [[ $(stat -c %a flexserv-job.*/flexserv_access_info.txt) == 600 ]]
+    grep -q '^FlexServ admin secret: .' flexserv-job.*/flexserv_access_info.txt
+    jq -e '.packs|length==6' flexserv-job.*/runtime/packs.json
     if [[ $mode == default ]]; then
         "${installer[@]}" --activate "$version" --build-id "$replacement"
         [[ $pinned != "$(realpath -e "$active")" ]]
@@ -111,7 +121,7 @@ for mode in "${modes[@]}"; do
     [[ $(grep -Fc " home=$pinned snapshot=" flexserv-job.*/logs/fcs.log) -eq $ranks ]]
     [[ $(sed -n 's/^rank=.* snapshot=//p' flexserv-job.*/logs/fcs.log | sort -u | wc -l) -eq 1 ]]
     [[ -z $(find flexserv-job.* -name 'resources.yaml' -o -name 'policy.yaml' -o -name 'site_config.yaml' -o -name 'packs.yaml') ]]
-    base="http://127.0.0.1:$LOCAL_PORT"
+    base="https://127.0.0.1:$LOCAL_PORT"
     if [[ -n ${FLEXSERV_ADDITIONAL_PACK_IDS:-} ]]; then
         test -d flexserv-job.*/runtime/pack-inbox
     fi

@@ -51,7 +51,7 @@ jobs:
           jq -e --arg sha "$GITHUB_SHA" '
             .commit==$sha and .build.commit==$sha and .build.rehearsal==false and
             .build.version==.version and .build.run==.run and
-            (.build.packs|length)==7 and (.archives|length)==2' dist/release.json
+            (.build.packs|length)==6 and (.archives|length)==2' dist/release.json
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_site_install.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_release_candidate.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_pack_runtime.py'

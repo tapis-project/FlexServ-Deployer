@@ -265,7 +265,9 @@ class Site(unittest.TestCase):
         self.assertFalse((old / "site").exists())
         self.assertEqual(old, current.resolve())
         self.release("2.0.0-alpha2", changed=True)
-        self.assertEqual(8, len(self.trust["approved_packs"]))
+        self.assertEqual(len(verified.OFFICIAL_IDS) + 1, len(self.trust["approved_packs"]))
+        model_pins = [p for p in self.trust["approved_packs"] if p["id"] == "io.flexserv.model"]
+        self.assertEqual(len({pin["sha256"] for pin in model_pins}), 2)
         install.install(self.args)
         for version in ["2.0.0-alpha2", "2.0.0", "2.0.0-alpha2"]:
             self.args.activate = version
@@ -483,7 +485,11 @@ class Site(unittest.TestCase):
         self.assertTrue(record["rehearsal"])
         self.assertEqual(record["components"]["pack"]["run"], "local")
         self.assertEqual(len(record["archives"]), 2)
-        self.assertEqual(len(record["packs"]), 7)
+        self.assertEqual(len(record["packs"]), 6)
+        self.assertEqual(set(record["packs"]), {
+            "io.flexserv.model", "io.flexserv.backend", "io.tapis",
+            "io.flexserv.ui.inference", "io.flexserv.ui.cluster", "io.flexserv.ui.tools",
+        })
         self.assertEqual(record["ui_commit"], "a" * 40)
         repeat = self.root / "repeat"
         rehearse(inputs, version, repeat, pub, "a" * 40)

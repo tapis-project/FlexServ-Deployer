@@ -1,7 +1,7 @@
 # Testing the v2 bundles
 
 Run the local suite from the Deployer root with Python 3.9+, PyYAML,
-cryptography, jq and Bash installed.
+cryptography, jsonschema, jq and Bash installed.
 
 ```bash
 python3 -m unittest discover -s tests/release -p 'test_*.py'
@@ -9,7 +9,7 @@ actionlint .github/workflows/*.yml
 ```
 
 The offline tests use temporary shared roots, synthetic ELF headers for
-both architectures and seven archives signed with an ephemeral test key.
+both architectures and six archives signed with an ephemeral test key.
 They block external processes during installation. The tests cover staging,
 replacement, rollback, exact and publisher approvals, signature and inventory
 failures, a reader blocked during activation, a simulated crash and recovery.
@@ -25,7 +25,7 @@ every other asset. For components built locally set the run field to
 `local` in the rehearsal input. Published components require a numeric
 Actions run ID. Include the matching `flexserv-ui.zip` from Gateway in
 `gateway/`, alongside both Linux Gateway binaries. Place the FCS binaries
-and AMD libraries in `fcs/`. The `pack/` directory needs the seven signed
+and AMD libraries in `fcs/`. The `pack/` directory needs the six signed
 namespace ZIPs, `pack-source.json` and the individual ZIP checksums.
 Keep the publisher name and pack IDs consistent
 with the official inventory. Use the corresponding base64url Ed25519 public
@@ -50,8 +50,9 @@ The integration workflow runs the installer and script-only ZIP on Linux
 amd64 and arm64. It generates a test-only v6 site from
 `tests/release/qualification-site/TEST_site.yaml`, verifies the known release
 key, confirms approvals in that temporary site and injects a simulated
-scheduler. It validates the model alone, then adds vLLM, SGLang and Tapis
-before checking the full set. It checks the launcher, the seven local
+scheduler. It uses a temporary local certificate for the public HTTPS endpoint.
+It validates the model alone, then adds the backend pack and Tapis
+before checking the full set. It checks the launcher, the six local
 packs, the optional job-local inbox,
 a same-version selection change while a job is live, the next explicit
 launch and denial after withdrawal. The release ZIPs and site files remain

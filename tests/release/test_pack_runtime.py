@@ -109,7 +109,7 @@ jq -n --slurpfile request "$3" '
 set -euo pipefail
 [[ "$1" == serve && "$*" == *"--job-context-env FLEXSERV_JOB_CONTEXT"* ]]
 [[ "$*" == *"--pack-dir $FLEXSERV_JOB_DIR/runtime/run-fixture/packs-$SLURM_PROCID"* ]]
-[[ "$FLEXSERV_TRUST_REMOTE_CODE" == true ]]
+[[ ! -v FLEXSERV_TRUST_REMOTE_CODE ]]
 [[ "$ALL_SMI_AMD_PLUGIN" == "$FLEXSERV_HOME/bin/liball_smi_amd.so" ]]
 printf '%s' "$FLEXSERV_JOB_CONTEXT" > "$TRACE_HOST"
 printf '%s' "${PACK_TO_LOAD-unset}" > "$TRACE_ENV"
