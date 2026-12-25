@@ -106,6 +106,12 @@ and permission ceilings. An existing exact pin for an ID takes precedence.
 The installer verifies the official inventory and site permissions separately
 and leaves both site files untouched.
 
+For each build the installer extracts the argument specifications from the
+verified backend ZIP. It requires one signed version per engine. The launcher
+passes a link to the administrator's catalog with sibling files
+`program-specs/vllm.json` and `program-specs/sglang.json`. An activation or
+rollback selects that build's parser snapshots together with its packs.
+
 ### Install and recover offline
 
 ```bash
