@@ -61,6 +61,7 @@ jobs:
         run: |
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_v2_job.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_local_job.py'
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_unattended_job.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_site_install.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_release_candidate.py'
       - run: /usr/bin/python3 scripts/site_bundle.py build

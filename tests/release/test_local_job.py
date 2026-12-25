@@ -49,6 +49,8 @@ esac
 [[ "$*" == *"--cert $HOME/cert --key $HOME/cert"* ]]
 [[ "$*" != *"--allow-insecure-public-http"* ]]
 [[ ! -v FLEXSERV_TRUST_REMOTE_CODE ]]
+[[ $FLEXSERV_MODEL_ID == example/requested && $FLEXSERV_BACKEND == auto ]]
+[[ $FLEXSERV_OWNER == local && $MCP_PRINCIPAL == local ]]
 [[ -n $FLEXSERV_ADMIN_SECRET && -n $FLEXSERV_TOKEN ]]
 jq -e 'has("routing") | not' "$FLEXSERV_RUNTIME/job-launch.json" > /dev/null
 touch "$FLEXSERV_RUNTIME/config-ready.json"
@@ -56,6 +58,7 @@ exec sleep 15
 ''')
             executable(root / "srun", '''
 [[ ! -v FLEXSERV_ADMIN_SECRET && ! -v RAND_TOKEN && ! -v FLEXSERV_TOKEN ]]
+[[ ! -v FLEXSERV_MODEL_ID && ! -v FLEXSERV_BACKEND && ! -v FLEXSERV_DECISIONS_FILE ]]
 [[ ! -e "$HOME/flexserv_access_info.txt" ]]
 touch "$FLEXSERV_RUNTIME/ready.json"
 for _ in {1..50}; do
@@ -67,7 +70,7 @@ exit 1
             env = dict(PATH=str(root) + ":" + os.environ["PATH"], HOME=work, USER="local",
                        FLEXSERV_HOME=work, FLEXSERV_JOB_DIR=work, FLEXSERV_SITE="template",
                        HOST_TYPE="cpu", TAP_FUNCTIONS=str(root / "tap_functions"),
-                       FLEXSERV_TRUST_REMOTE_CODE="true", FLEXSERV_MODEL_ID="example/ignored",
+                       FLEXSERV_TRUST_REMOTE_CODE="true", FLEXSERV_MODEL_ID="example/requested",
                        SLURM_JOB_ID="123", SLURM_JOB_NODELIST="localhost",
                        SLURMD_NODENAME="localhost", SLURM_JOB_PARTITION="normal",
                        STARTUP_TIMEOUT_SECONDS="5", GATEWAY_BIND_HOST="127.0.0.1")

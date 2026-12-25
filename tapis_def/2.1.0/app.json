@@ -1,0 +1,39 @@
+{
+  "id": "FlexServ",
+  "version": "2.1.0",
+  "description": "Start FlexServ and optionally deploy a model or replay saved decisions on the allocation.",
+  "runtime": "ZIP",
+  "containerImage": "https://github.com/tapis-project/FlexServ-Deployer/releases/download/v2.1.0/Tapis-FlexServ.zip",
+  "jobType": "BATCH",
+  "strictFileInputs": true,
+  "jobAttributes": {
+    "dynamicExecSystem": false,
+    "execSystemExecDir": "${JobWorkingDir}",
+    "execSystemInputDir": "${JobWorkingDir}",
+    "execSystemOutputDir": "${JobWorkingDir}/output",
+    "archiveMode": "NEVER",
+    "nodeCount": 1,
+    "coresPerNode": 4,
+    "maxMinutes": 60,
+    "isMpi": false,
+    "fileInputs": [
+      {
+        "name": "decisions",
+        "description": "Optional saved decisions for unattended deployment. Set FLEXSERV_DECISIONS_FILE to decisions.json.",
+        "inputMode": "OPTIONAL",
+        "targetPath": "decisions.json"
+      }
+    ],
+    "parameterSet": {
+      "envVariables": [
+        {"key": "FLEXSERV_SITE_ID", "value": "TACC", "inputMode": "INCLUDE_BY_DEFAULT"},
+        {"key": "FLEXSERV_SYSTEM_ID", "value": "Vista", "inputMode": "INCLUDE_BY_DEFAULT"},
+        {"key": "FLEXSERV_SHARED_RESOURCE_DIR", "value": "/work/projects/aci/cic/apps/flexserv", "inputMode": "INCLUDE_BY_DEFAULT"},
+        {"key": "FLEXSERV_VERSION", "value": "2.1.0", "inputMode": "FIXED"},
+        {"key": "FLEXSERV_MODEL_ID", "value": "", "inputMode": "INCLUDE_ON_DEMAND"},
+        {"key": "FLEXSERV_BACKEND", "value": "auto", "inputMode": "INCLUDE_BY_DEFAULT"},
+        {"key": "FLEXSERV_DECISIONS_FILE", "value": "", "inputMode": "INCLUDE_ON_DEMAND"}
+      ]
+    }
+  }
+}
