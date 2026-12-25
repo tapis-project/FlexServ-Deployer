@@ -56,6 +56,7 @@ fcs_worker() {
            --network-state "$runtime/network-$rank" --log-dir "$runtime/logs/rank-$rank"
            --job-dir "$FLEXSERV_JOB_DIR/runtime/job-files")
     unset FLEXSERV_TRUST_REMOTE_CODE
+    unset FLEXSERV_MODEL_ID FLEXSERV_BACKEND FLEXSERV_DECISIONS_FILE FLEXSERV_OWNER
     unset FLEXSERV_ADMIN_SECRET FCS_MCP_TOKEN FLEXSERV_TOKEN RAND_TOKEN GATEWAY_VLLM_API_KEY PACK_TO_LOAD
     exec "$FCS_BIN" "${args[@]}"
 }
@@ -138,7 +139,35 @@ prepare_job_config() {
         -f "$FLEXSERV_JOB_DIR/scripts/job-launch.jq" > "$FLEXSERV_RUNTIME/job-launch.json"
     chmod 600 "$FLEXSERV_RUNTIME/job-launch.json"
 }
+# The installed launcher creates a private job directory inside the scheduler's
+# working directory. File inputs were staged in that parent before it changed directory.
+prepare_deployment() {
+    export FLEXSERV_OWNER="$MCP_PRINCIPAL"
+    if [[ -n ${FLEXSERV_DECISIONS_FILE:-} ]]; then
+        local path=$FLEXSERV_DECISIONS_FILE
+        if [[ $path != /* ]]; then path="$(dirname -- "$FLEXSERV_JOB_DIR")/$path"; fi
+        if [[ ! -f "$path" || ! -r "$path" ]]; then
+            echo 'The deployment decisions must be a readable regular file.' >&2
+            return 1
+        fi
+        export FLEXSERV_DECISIONS_FILE="$path"
+        unset FLEXSERV_MODEL_ID FLEXSERV_BACKEND
+        echo 'Using the decisions file. The model and backend parameters are ignored.' >&2
+    elif [[ -n ${FLEXSERV_MODEL_ID:-} ]]; then
+        export FLEXSERV_MODEL_ID
+        export FLEXSERV_BACKEND=${FLEXSERV_BACKEND:-auto}
+        case "$FLEXSERV_BACKEND" in
+            auto|vllm|sglang) ;;
+            *) echo 'Choose auto, vllm or sglang as the backend.' >&2; return 1 ;;
+        esac
+        unset FLEXSERV_DECISIONS_FILE
+    else
+        unset FLEXSERV_MODEL_ID FLEXSERV_BACKEND FLEXSERV_DECISIONS_FILE
+    fi
+}
+
 launch_flexserv() {
+    prepare_deployment || return 1
     FLEXSERV_RUN_ID="run-$(secure_random_hex 16)" || return
     export FLEXSERV_RUN_ID
     export FLEXSERV_RUNTIME="$FLEXSERV_USER_ROOT/runs/$FLEXSERV_RUN_ID"
@@ -178,7 +207,8 @@ launch_flexserv() {
     wait_marker "$FLEXSERV_RUNTIME/config-ready.json"
     local count
     count=$(wc -l < "$FLEXSERV_RUNTIME/nodes.txt")
-    (unset FLEXSERV_ADMIN_SECRET FCS_MCP_TOKEN FLEXSERV_TOKEN RAND_TOKEN GATEWAY_VLLM_API_KEY PACK_TO_LOAD
+    (unset FLEXSERV_MODEL_ID FLEXSERV_BACKEND FLEXSERV_DECISIONS_FILE FLEXSERV_OWNER
+    unset FLEXSERV_ADMIN_SECRET FCS_MCP_TOKEN FLEXSERV_TOKEN RAND_TOKEN GATEWAY_VLLM_API_KEY PACK_TO_LOAD
     unset GATEWAY_PACK_DIR GATEWAY_PACK_FCS GATEWAY_PACK_PINNED GATEWAY_PACK_WATCH_DIR
     exec srun --overlap --exact --nodes="$count" --ntasks="$count" --ntasks-per-node=1 \
         --cpus-per-task="$FCS_CPUS_PER_TASK" --kill-on-bad-exit=1 --export=ALL \

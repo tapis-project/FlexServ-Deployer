@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FlexServ 2.1 local ZIP job contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "description", "runtime", "containerImage", "jobType", "strictFileInputs", "jobAttributes"],
+  "properties": {
+    "id": {"const": "FlexServ"},
+    "version": {"const": "2.1.0"},
+    "description": {"type": "string", "minLength": 1},
+    "runtime": {"const": "ZIP"},
+    "containerImage": {"const": "https://github.com/tapis-project/FlexServ-Deployer/releases/download/v2.1.0/Tapis-FlexServ.zip"},
+    "jobType": {"const": "BATCH"},
+    "strictFileInputs": {"const": true},
+    "jobAttributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dynamicExecSystem", "execSystemExecDir", "execSystemInputDir", "execSystemOutputDir", "archiveMode", "nodeCount", "coresPerNode", "maxMinutes", "isMpi", "fileInputs", "parameterSet"],
+      "properties": {
+        "dynamicExecSystem": {"const": false},
+        "execSystemExecDir": {"const": "${JobWorkingDir}"},
+        "execSystemInputDir": {"const": "${JobWorkingDir}"},
+        "execSystemOutputDir": {"const": "${JobWorkingDir}/output"},
+        "archiveMode": {"const": "NEVER"},
+        "nodeCount": {"type": "integer", "minimum": 1},
+        "coresPerNode": {"type": "integer", "minimum": 1},
+        "maxMinutes": {"type": "integer", "minimum": 1},
+        "isMpi": {"const": false},
+        "fileInputs": {
+          "type": "array", "minItems": 1, "maxItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["name", "description", "inputMode", "targetPath"],
+            "properties": {
+              "name": {"const": "decisions"},
+              "description": {"type": "string"},
+              "inputMode": {"const": "OPTIONAL"},
+              "targetPath": {"const": "decisions.json"}
+            }
+          }
+        },
+        "parameterSet": {
+          "type": "object", "required": ["envVariables"], "additionalProperties": false,
+          "properties": {
+            "envVariables": {
+              "type": "array", "minItems": 7, "maxItems": 7,
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["key", "value", "inputMode"],
+                "properties": {
+                  "key": {"enum": ["FLEXSERV_SITE_ID", "FLEXSERV_SYSTEM_ID", "FLEXSERV_SHARED_RESOURCE_DIR", "FLEXSERV_VERSION", "FLEXSERV_MODEL_ID", "FLEXSERV_BACKEND", "FLEXSERV_DECISIONS_FILE"]},
+                  "value": {"type": "string"},
+                  "inputMode": {"enum": ["FIXED", "INCLUDE_BY_DEFAULT", "INCLUDE_ON_DEMAND"]}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
