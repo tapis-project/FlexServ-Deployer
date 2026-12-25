@@ -59,7 +59,8 @@ class Bundle(unittest.TestCase):
             self.assertNotRegex(text,r'\bpython[0-9.]*\s+(?:-c|-\s|[^\s]+\.py\b)',str(path))
             self.assertNotRegex(text,r'(?m)^\s*(?:import|from)\s+\w+',str(path))
         help=subprocess.check_output(['bash',str(ROOT/'hpc_archive/app/run_flexserv.sh'),'--help'],text=True)
-        self.assertIn('--enable-https',help);self.assertIn('--trust-remote-code',help)
+        self.assertIn('--enable-https',help);self.assertNotIn('--trust-remote-code',help)
+        self.assertIn('HTTPS is the default',help)
 
     def test_missing_tap_falls_back_to_random_token_and_own_login_port(self):
         with tempfile.TemporaryDirectory() as temporary:

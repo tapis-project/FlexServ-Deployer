@@ -56,9 +56,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y python3-yaml python3-cryptography
+      - run: sudo apt-get update && sudo apt-get install -y python3-yaml python3-cryptography python3-jsonschema
       - name: Verify offline assembly and recovery with test inputs
         run: |
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_v2_job.py'
+          /usr/bin/python3 -m unittest discover -s tests/release -p 'test_local_job.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_site_install.py'
           /usr/bin/python3 -m unittest discover -s tests/release -p 'test_release_candidate.py'
       - run: /usr/bin/python3 scripts/site_bundle.py build

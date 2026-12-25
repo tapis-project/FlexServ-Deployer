@@ -61,18 +61,6 @@ site:
         redirects: allowed
         # A model file is streamed in ranges of response_bytes; each range must finish in total_seconds.
         limits: {response_bytes: 256MiB, total_seconds: 3600}
-      deployment_health:
-        protocol: rest
-        base_url: https://qualification.example
-        allow: [https://qualification.example/health]
-        methods: [GET]
-        redirects: none
-      recipes:
-        protocol: rest
-        base_url: https://raw.githubusercontent.com
-        allow: [https://raw.githubusercontent.com/tapis-project/vllm-recipes/]
-        methods: [GET]
-        redirects: none
   resources:
     sets:
       programs:
@@ -81,6 +69,7 @@ site:
         value:
           ssh_keygen: /usr/bin/ssh-keygen
           vllm: /opt/qualification/bin/vllm
+          sglang: /opt/qualification/bin/sglang
       model_store:
         kind: paths
         description: Shared model directory for qualification.

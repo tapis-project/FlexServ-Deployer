@@ -55,7 +55,7 @@ fcs_worker() {
            --bind "0.0.0.0:$port" --wait "${STARTUP_TIMEOUT_SECONDS:-120}s"
            --network-state "$runtime/network-$rank" --log-dir "$runtime/logs/rank-$rank"
            --job-dir "$FLEXSERV_JOB_DIR/runtime/job-files")
-    # FLEXSERV_TRUST_REMOTE_CODE is only inherited metadata in this iteration.
+    unset FLEXSERV_TRUST_REMOTE_CODE
     unset FLEXSERV_ADMIN_SECRET FCS_MCP_TOKEN FLEXSERV_TOKEN RAND_TOKEN GATEWAY_VLLM_API_KEY PACK_TO_LOAD
     exec "$FCS_BIN" "${args[@]}"
 }
@@ -110,7 +110,7 @@ prepare_job_pack_store() {
 }
 
 prepare_job_config() {
-    local job end_text end now node rank=0 addresses endpoints='{}' tools packs
+    local job end_text end now node rank=0 tools packs
     job=$(TZ=UTC scontrol show job -o "$SLURM_JOB_ID")
     end_text=$(printf '%s\n' "$job" | tr ' ' '\n' | sed -n 's/^EndTime=//p')
     end=$(utc_epoch "$end_text") || return
@@ -122,13 +122,6 @@ prepare_job_config() {
     (( end > now )) || { echo 'No job walltime remains.' >&2; return 1; }
     while IFS= read -r node; do
         [[ "$node" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo 'Invalid Slurm node name.' >&2; return 1; }
-        if [[ -n ${FLEXSERV_MODEL_ID:-} ]]; then
-            addresses=$(node_ipv4_addresses "$node" | jq -Rsc 'split("\n")|map(select(length>0))')
-            [[ "$addresses" != '[]' ]] || { echo "No IPv4 address for $node" >&2; return 1; }
-            endpoints=$(jq --arg id "fcs-$rank" --arg host "$node" --argjson addresses "$addresses" \
-                --argjson start "$FLEXSERV_SERVICE_PORT_START" --argjson end "$FLEXSERV_SERVICE_PORT_END" \
-                '.+{($id):{host:$host,addresses:$addresses,scheme:"http",port_start:$start,port_end:$end}}' <<< "$endpoints")
-        fi
         rank=$((rank+1))
     done < "$FLEXSERV_RUNTIME/nodes.txt"
     (( rank > 0 )) && [[ $(LC_ALL=C sort -u "$FLEXSERV_RUNTIME/nodes.txt" | wc -l) -eq "$rank" ]] || {
@@ -141,8 +134,7 @@ prepare_job_config() {
     jq -n --arg job "$SLURM_JOB_ID" --arg run "$FLEXSERV_RUN_ID" --arg runtime "$FLEXSERV_RUNTIME" \
         --arg root "$FLEXSERV_USER_ROOT" --arg fae "$fae" --argjson port "$port" --arg until "$(utc_timestamp "$end")" --arg principal "$MCP_PRINCIPAL" \
         --argjson packs "$packs" \
-        --argjson timeout "$STARTUP_TIMEOUT_SECONDS" --argjson tools "$tools" --argjson endpoints "$endpoints" \
-        --arg model "${FLEXSERV_MODEL_ID:-}" --argjson credential "$([[ -n ${FCS_VLLM_API_KEY:-} ]] && echo true || echo false)" \
+        --argjson timeout "$STARTUP_TIMEOUT_SECONDS" --argjson tools "$tools" \
         -f "$FLEXSERV_JOB_DIR/scripts/job-launch.jq" > "$FLEXSERV_RUNTIME/job-launch.json"
     chmod 600 "$FLEXSERV_RUNTIME/job-launch.json"
 }

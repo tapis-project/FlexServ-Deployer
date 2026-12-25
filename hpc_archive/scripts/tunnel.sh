@@ -14,8 +14,14 @@ setup_tunnel() {
     concrete_setup_access_url
 }
 publish_access_info() {
-    # This explicitly private file is the only normal place containing the access token.
-    printf 'FlexServ URL: %s\nFlexServ token: %s\n' "$FLEXSERV_ACCESS_URL" "$RAND_TOKEN" > "$FLEXSERV_JOB_DIR/flexserv_access_info.txt"
-    chmod 600 "$FLEXSERV_JOB_DIR/flexserv_access_info.txt"
+    # Publish only the completed file. Replace a stale link without following it.
+    local pending
+    pending=$(mktemp "$FLEXSERV_JOB_DIR/.access.XXXXXXXX") || return 1
+    if ! printf 'FlexServ URL: %s\nFlexServ token: %s\nFlexServ admin secret: %s\n' \
+            "${FLEXSERV_ACCESS_URL:?}" "${RAND_TOKEN:?}" "${FLEXSERV_ADMIN_SECRET:?}" > "$pending" ||
+       ! chmod 600 "$pending" || ! mv -fT -- "$pending" "$FLEXSERV_JOB_DIR/flexserv_access_info.txt"; then
+        rm -f -- "$pending"
+        return 1
+    fi
     printf 'FlexServ URL: %s\nAccess credentials: %s/flexserv_access_info.txt\n' "$FLEXSERV_ACCESS_URL" "$FLEXSERV_JOB_DIR"
 }

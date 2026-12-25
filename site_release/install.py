@@ -123,6 +123,38 @@ def validate_home(home, parent, platform, trust):
         require(os.access(path, os.R_OK | os.X_OK), f"Inaccessible binary {target}")
         check_elf(path, ARCH[platform][1])
     authorize(home / "packs", trust, build)
+    return build["packs"]["io.flexserv.backend"]
+
+
+def stage_program_specs(system, home, catalog, backend):
+    """Keep each verified parser snapshot beside its own link to the live site."""
+    site = system / "sites" / name(home.name)
+    site.mkdir(parents=True, exist_ok=True)
+    switch(site / "site.yaml", catalog)
+    specs = site / "program-specs"
+    specs.mkdir(exist_ok=True)
+    with ZipFile(home / "packs" / backend["archive"]) as archive:
+        for engine in ("vllm", "sglang"):
+            prefix = engine + "/conf/versions/"
+            versions = [
+                path for path in backend["files"]
+                if path.startswith(prefix) and path.endswith(".json")
+            ]
+            require(len(versions) == 1, f"Expected one signed {engine} version.")
+            path = versions[0]
+            data = archive.read("io/flexserv/backend/" + path)
+            require(digest(data) == backend["files"][path], f"Modified {path}.")
+            arguments = read_json(data)["arguments"]
+            require(
+                arguments["version"] == Path(path).stem and arguments["options"],
+                f"Invalid signed {engine} argument specification.",
+            )
+            encoded = json.dumps(arguments, separators=(",", ":")).encode()
+            require(len(encoded) <= 1024 * 1024, f"{engine} arguments exceed 1 MiB.")
+            target = specs / (engine + ".json")
+            require(not target.is_symlink(), f"Unexpected link at {target}.")
+            target.write_bytes(encoded)
+            target.chmod(0o644)
 
 
 def site_inputs(args):
@@ -420,7 +452,8 @@ def install(args):
                         if not home.exists():
                             materialize(home, platform, version)
                             sync_tree(home)
-                    validate_home(home, parent, platform, trust)
+                    backend = validate_home(home, parent, platform, trust)
+                    stage_program_specs(system, home, inputs["catalog"], backend)
                 except Exception as error:
                     raise ValueError(
                         f"{part}: {type(error).__name__}: {error}"

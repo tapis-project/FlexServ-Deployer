@@ -144,6 +144,13 @@ class Site(unittest.TestCase):
                     else b"variables: {workers: 4}"
                 )
                 payload = {"demo/toolset.yaml": data, "settings.yaml": settings}
+                if ident == "io.flexserv.backend":
+                    engine_version = v.split("-")[0]
+                    for engine in ("vllm", "sglang"):
+                        args = {"version": engine_version, "options": {"--" + engine: {}}}
+                        payload[f"{engine}/conf/versions/{engine_version}.json"] = json.dumps(
+                            {"arguments": args, "models": ["omit"]}
+                        ).encode()
                 if ident.startswith("io.flexserv.ui."):
                     payload[".skills/gateway-ui/workbench.json"] = b'{"name":"demo"}'
                 raw = yaml.safe_dump(
@@ -185,6 +192,34 @@ class Site(unittest.TestCase):
             if hasattr(self, "catalog"):
                 self.write_site()
         self.seal()
+
+    def test_signed_engine_specs_follow_the_selected_build(self):
+        install.install(self.args)
+        self.release("2.1.0")
+        install.install(self.args)
+        for version in ("2.1.0", "2.0.0"):
+            self.args.activate = version
+            install.install(self.args)
+            home = (self.system / "cpu/current").resolve()
+            site = self.system / "sites" / home.name
+            self.assertEqual((site / "site.yaml").resolve(), self.root / "catalog")
+            for engine in ("vllm", "sglang"):
+                spec = site / "program-specs" / (engine + ".json")
+                self.assertEqual(json.loads(spec.read_bytes()), {
+                    "version": version, "options": {"--" + engine: {}}
+                })
+        self.assertFalse((self.root / "program-specs").exists())
+
+    def test_program_specs_refuse_a_mismatched_snapshot_before_activation(self):
+        install.install(self.args)
+        current = (self.system / "cpu/current").resolve()
+        backend = dict(self.packs["io.flexserv.backend"])
+        backend["files"] = dict(backend["files"])
+        parser = next(path for path in backend["files"] if path.startswith("vllm/"))
+        backend["files"][parser] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "Modified vllm/"):
+            install.stage_program_specs(self.root / "staged", current, self.root / "catalog", backend)
+        self.assertEqual((self.system / "cpu/current").resolve(), current)
 
     def test_offline_upgrade_replacement_activation_and_rollback(self):
         install.install(self.args)
@@ -265,7 +300,9 @@ class Site(unittest.TestCase):
         self.assertFalse((old / "site").exists())
         self.assertEqual(old, current.resolve())
         self.release("2.0.0-alpha2", changed=True)
-        self.assertEqual(8, len(self.trust["approved_packs"]))
+        self.assertEqual(len(verified.OFFICIAL_IDS) + 1, len(self.trust["approved_packs"]))
+        model_pins = [p for p in self.trust["approved_packs"] if p["id"] == "io.flexserv.model"]
+        self.assertEqual(len({pin["sha256"] for pin in model_pins}), 2)
         install.install(self.args)
         for version in ["2.0.0-alpha2", "2.0.0", "2.0.0-alpha2"]:
             self.args.activate = version
@@ -483,7 +520,11 @@ class Site(unittest.TestCase):
         self.assertTrue(record["rehearsal"])
         self.assertEqual(record["components"]["pack"]["run"], "local")
         self.assertEqual(len(record["archives"]), 2)
-        self.assertEqual(len(record["packs"]), 7)
+        self.assertEqual(len(record["packs"]), 6)
+        self.assertEqual(set(record["packs"]), {
+            "io.flexserv.model", "io.flexserv.backend", "io.tapis",
+            "io.flexserv.ui.inference", "io.flexserv.ui.cluster", "io.flexserv.ui.tools",
+        })
         self.assertEqual(record["ui_commit"], "a" * 40)
         repeat = self.root / "repeat"
         rehearse(inputs, version, repeat, pub, "a" * 40)

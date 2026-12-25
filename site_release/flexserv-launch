@@ -37,7 +37,13 @@ catalog=$(realpath -e "$system/catalog")
 if [[ -n ${FLEXSERV_SITE_CONFIG_FILE:-} && $(realpath -e "$FLEXSERV_SITE_CONFIG_FILE") != "$catalog" ]]; then
     echo 'Requested site file disagrees with the installed site.' >&2; exit 1
 fi
-export FLEXSERV_SITE_CONFIG_FILE=$catalog
+# FCS resolves program-specs relative to the supplied site path.
+site="$system/sites/$(basename "$home")"
+[[ $(realpath -e "$site/site.yaml") == "$catalog" ]] || exit 1
+for engine in vllm sglang; do
+    [[ -r "$site/program-specs/$engine.json" ]] || exit 1
+done
+export FLEXSERV_SITE_CONFIG_FILE="$site/site.yaml"
 unset FLEXSERV_JOB_CONTEXT
 if [[ -L $system/overrides ]]; then
     overrides=$(realpath -e "$system/overrides")

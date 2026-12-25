@@ -3,10 +3,10 @@
 set -euo pipefail
 umask 077
 if [[ ${1:-} == --help ]]; then
-    echo 'Usage: run_flexserv.sh [--enable-https] [--trust-remote-code] [--control-plane-only]'
+    echo 'Usage: run_flexserv.sh [--enable-https] [--control-plane-only]'
     echo 'Runs Gateway on the first Slurm node and one FCS on every allocated node.'
     echo 'Set FLEXSERV_SHARED_RESOURCE_DIR, FLEXSERV_SITE_ID and FLEXSERV_SYSTEM_ID.'
-    echo 'Public HTTP is the default; internal Gateway/FCS mutual TLS is always enabled.'
+    echo 'Public HTTPS is the default. Internal mutual TLS is always enabled.'
     exit 0
 fi
 [[ -n ${SLURM_JOB_ID:-} && -n ${SLURM_JOB_NODELIST:-} ]] || { echo 'Run inside a Slurm allocation.' >&2; exit 2; }
@@ -40,11 +40,10 @@ ensure_environment() {
     source "$FLEXSERV_JOB_DIR/scripts/flexserv.env"
     source "$FLEXSERV_JOB_DIR/scripts/tunnel.sh"
 }
-export ENABLE_HTTPS=0 FLEXSERV_TRUST_REMOTE_CODE=false
+unset FLEXSERV_TRUST_REMOTE_CODE
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --enable-https) export ENABLE_HTTPS=1 ;;
-        --trust-remote-code) export FLEXSERV_TRUST_REMOTE_CODE=true ;;
         --control-plane-only) export FLEXSERV_PREPARE_BACKENDS=0 ;;
         *) echo 'Unknown option. Use --help.' >&2; exit 2 ;;
     esac

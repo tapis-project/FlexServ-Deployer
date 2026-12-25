@@ -20,7 +20,7 @@ Assembly verifies the matching version, UI commit, connected page, scripts,
 stylesheet and Native Shell runtime. The installer verifies the archive again
 and extracts it into the selected build's `ui/` directory. The launcher sets
 `GATEWAY_UI_DIR` to that directory and Gateway serves the application at `/`.
-All seven packs use the same signed namespace ZIP format. UI pack metadata
+All six packs use the same signed namespace ZIP format. UI pack metadata
 is covered by the manifest's `files` hashes and stays in its pack archive.
 
 Select `run_integration_tests` to test a build-only or prerelease candidate
@@ -89,7 +89,7 @@ administrative inspection. The installer always uses the explicit list.
 
 First verify the expected publisher key independently and configure it in
 `site.pack_trust.trusted_publishers`. On a compatible administrative host
-with the matching FCS CLI, preview the requested grants for all seven local
+with the matching FCS CLI, preview the requested grants for all six local
 archives. Use the confirmation command only after review.
 
 ```bash
@@ -105,6 +105,12 @@ signed manifest digests. In publisher mode, explicitly grant namespaces
 and permission ceilings. An existing exact pin for an ID takes precedence.
 The installer verifies the official inventory and site permissions separately
 and leaves both site files untouched.
+
+For each build the installer extracts the argument specifications from the
+verified backend ZIP. It requires one signed version per engine. The launcher
+passes a link to the administrator's catalog with sibling files
+`program-specs/vllm.json` and `program-specs/sglang.json`. An activation or
+rollback selects that build's parser snapshots together with its packs.
 
 ### Install and recover offline
 
@@ -166,8 +172,10 @@ For GPU preparation, provide the approved devices and a vLLM environment
 under `software/vllm/systems/<system>/<partition>/current/venv`. Control-plane
 startup is the default. The backend switch supplies rank-local context and
 does not start inference by itself. Credentials and job files stay private.
-Use `flexserv-job.*/flexserv_access_info.txt` for access. Keep it out of
-logs. Startup packs stay pinned for the lifetime of the instance.
+The [2.0 app](../tapis_def/2.0.0/README.md) requires a public TLS certificate by
+default. The URL, token and admin secret go into
+`flexserv-job.*/flexserv_access_info.txt` with mode 0600. Keep the file out of
+logs and archives. Startup packs stay pinned for the lifetime of the instance.
 Changes to site approval affect the next launch.
 
 See [Testing the v2 bundles](V2_TESTING.md) for developer checks and

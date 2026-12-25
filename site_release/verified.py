@@ -14,8 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 ARCH = {"linux_x86_64": ("amd64", 62), "linux_aarch64": ("arm64", 183)}
 OFFICIAL_IDS = {
     "io.flexserv.model",
-    "io.flexserv.backend.sglang",
-    "io.flexserv.backend.vllm",
+    "io.flexserv.backend",
     "io.tapis",
     "io.flexserv.ui.cluster",
     "io.flexserv.ui.inference",
